@@ -32,7 +32,7 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | A secret per environment | a SOPS file | [README](README.md#secrets-sops) |
 | A chart is published, not in the repository | `chart: oci://…` | [README](README.md#charts-in-a-registry) |
 | A database migration (Liquibase, Flyway) with each deploy | a `pre-install,pre-upgrade` hook Job in the app's chart, its image under `images` | [README](README.md#database-migrations), [examples/cache](examples/cache) |
-| A deployment per branch, torn down when the branch goes | an `ephemeral` tier, and `--instance` | [README](README.md#branch-environments), [examples/cache](examples/cache) |
+| A deployment per branch, torn down when the branch goes | an `ephemeral` tier, and `--namespace` | [README](README.md#branch-environments), [examples/cache](examples/cache) |
 
 ## Tasks
 
@@ -56,7 +56,7 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | Roll back fast, in the cluster only | `muster rollback --app web --env prod --stack hello --yes`: helm's previous revision, until the next deploy brings the repository's version back |
 | Freeze an environment, a stack or an app | `disabled: true` and a `reason` in its file, committed ([README](README.md#disabling-an-environment-a-stack-or-an-app)) |
 | Tear down | `muster uninstall --env qa --stack hello --yes` (`--confirm prod` for production; databases are never removed, except with a branch's instance) |
-| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --instance pr-142 --version api=<tag> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` for that run), then `muster uninstall --env temp --stack shop --instance pr-142 --yes`, which also deletes its namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --instance pr-142 --version … --auto` |
+| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --namespace shop-pr-142 --version api=<tag> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` for that run), then `muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes`, which also deletes the namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --stack shop --namespace shop-pr-142 --version … --auto` |
 
 Without `--yes`, `deploy`, `uninstall`, `restart` and `rollback` print the `helm` or `kubectl` calls they would make: run them that way first. The same holds for a generated pipeline: its jobs only print unless it was generated with `--yes`, and `versions set`, `promote` and `rollback` only print the new file unless given `--write`.
 
@@ -67,9 +67,9 @@ Without `--yes`, `deploy`, `uninstall`, `restart` and `rollback` print the `helm
 | An app | `charts/<app>/` (or `chart: oci://…`), `apps/<app>/app.yaml`, `apps/<app>/values.yaml` | List it in a stack's `stack.yaml` |
 | A stack | `stacks/<stack>/stack.yaml` with its members in deploy order, and the environments it runs in | `stacks/<stack>/<env>.yaml` where something differs |
 | An environment | `environments/<env>.yaml`: kube context, namespace, values | its name under `environments` in each stack it hosts (and `stacks/<stack>/<env>.yaml` where something differs), an entry under a tier in `muster.yaml` for its kind and where it sits in the chain, and its versions by `muster versions promote` (or `set`, if it is first) |
-| An environment per branch | an environment as above, in a tier with `ephemeral: true`, with `{stack}`, `{env}` and `{instance}` in its namespace and `helm.createNamespace: true`, and no `from`; each branch is an instance of it, `--instance <branch>` ([README](README.md#branch-environments)) | `muster validate` |
+| An environment per branch | an environment as above, in a tier with `ephemeral: true`, with no namespace, `helm.createNamespace: true`, and no `from`; each branch is an instance of it, in the namespace `--namespace` names ([README](README.md#branch-environments)) | `muster validate` |
 
-`muster validate` says what is missing. The GitLab pipeline picks up new environments, stacks and apps by itself ([CI.md](CI.md#the-example-pipeline)); an ephemeral environment only in a pipeline generated with `--instance` ([README](README.md#branch-environments)).
+`muster validate` says what is missing. The GitLab pipeline picks up new environments, stacks and apps by itself ([CI.md](CI.md#the-example-pipeline)); an ephemeral environment only in a pipeline generated with `--namespace` ([README](README.md#branch-environments)).
 
 ## When a command fails
 

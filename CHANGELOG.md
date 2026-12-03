@@ -2,6 +2,20 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.19.0 (2026-12-03)
+
+**Breaking**
+
+- **A branch instance is named by its namespace: `--namespace` replaces `--instance`.** An ephemeral environment has no `namespace` pattern any more: each command that acts on an instance names the namespace it runs in, which you assemble, such as `shop-mr-7`. `muster deploy --env temp --stack shop --instance mr-7` is now `muster deploy --env temp --stack shop --namespace shop-mr-7` (`-n`). `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback` require it in an ephemeral environment and refuse it elsewhere; it names one `--stack`. A teardown deletes that namespace, so Muster refuses one of Kubernetes' own (`default`, `kube-*`) and one where a stack of the repository runs in an environment that stays (E004). Since there is no pattern, a teardown without `--namespace` is refused instead of aimed at one. See [Branch environments](README.md#branch-environments).
+- **Drop `namespace` from an ephemeral environment's file.** `validate` refuses one there (E002), and `{instance}` is no placeholder anywhere.
+- **`muster ci gitlab --namespace <namespace> --stack <stack>`** replaces `--instance <name>`: a pipeline per stack of a branch, in GitLab environment `<env>/<namespace>`, with its own stop job, which deletes that namespace. A branch with several stacks runs a pipeline for each. The stack must be in one ephemeral environment, or `--env` names one. Stop the instances an older pipeline deployed by hand, or let `auto_stop_in` stop them: their stop jobs still hold their calls.
+- **`releases --json` has no `instance`**; each member's `namespace` is the instance's.
+- **Install `muster` and `muster-ci` from one release.** The JSON contract between them is 3.
+
+**Changed**
+
+- **A `--version` for an app the stack doesn't version is skipped, with warning V009, not refused.** So a caller can pass every build it has (`--version api=abc-123 --version web=abc-123`) to each stack's instance: each applies the ones for apps it runs as its own chart, as `muster ci gitlab` already did. One naming an image the app lacks (`api.nope=…`) is still V002.
+
 ## v0.18.0 (2026-11-25)
 
 **Added**

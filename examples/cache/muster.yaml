@@ -4,7 +4,7 @@ tiers:                          # kinds of environment, in deploy order: a pipel
     environments:
       dev: {}
   - name: review
-    ephemeral: true             # an instance per branch: muster … --instance <branch>
+    ephemeral: true             # an instance per branch: muster … --namespace shop-<branch>
     environments:
       temp: {}                  # each branch an instance: environments/temp.yaml, stacks/shop/temp.yaml
   - name: testing

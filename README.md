@@ -232,7 +232,7 @@ In the hello example, `mongodb` is disabled in every environment: it is part of 
 
 An environment in an `ephemeral` tier has an **instance** per branch: one environment, deployed as many times as there are branches, each instance in a namespace of its own and torn down whole when the branch goes. Many branches can have instances at once. [examples/cache](examples/cache) has one, `temp`.
 
-**1. It is an ordinary environment, deployed once per branch.** Its files are the ones any environment has, under its own name; every instance shares them:
+**1. It is an ordinary environment, deployed once per branch, with no namespace of its own.** Its files are the ones any environment has, under its own name; every instance shares them. Where each instance runs is named on each command with `--namespace`:
 
 ```yaml
 # muster.yaml
@@ -243,10 +243,9 @@ tiers:
     ephemeral: true                       # an instance per branch
     environments: { temp: {} }
 
-# environments/temp.yaml
-namespace: "{stack}-{env}-{instance}"     # a namespace per stack and instance
+# environments/temp.yaml: no namespace
 helm:
-  createNamespace: true
+  createNamespace: true                   # each instance's deploy creates its namespace
 ```
 
 `stacks/<stack>/temp.yaml` says how each stack runs in it (here Postgres and Redis in the instance's namespace, where prod has RDS and ElastiCache), and `temp.externals.yaml` and `temp.<app>.secrets.yaml` work as anywhere else. Nothing is provisioned up front: an instance comes into being with its first deploy and goes with its teardown.
@@ -257,41 +256,43 @@ helm:
 $ muster versions set api=1.0 api.migrator=4.29.2 --env temp --stack shop --write   # stacks/shop/temp.versions.yaml, committed like any other
 ```
 
-That file holds what every instance runs. Muster ties it to no other environment: keeping it current, say with what dev runs, is up to your pipelines, which know what your environments are called and what they mean. A deploy overrides any of it for that one run with `--version <app>[.<image>]=<tag>` (repeatable), which is never written: a branch passes its own build, and keeps the rest. Every image of every app that runs its own chart must get a version from one or the other, or the deploy fails: an instance never runs a tag from a values file or a chart's default. A member filled by a provider's chart (Postgres, Redis) or external takes none: its chart's values pin its image, like any configuration.
+That file holds what every instance runs. Muster ties it to no other environment: keeping it current, say with what dev runs, is up to your pipelines, which know what your environments are called and what they mean. A deploy overrides any of it for that one run with `--version <app>[.<image>]=<tag>` (repeatable), which is never written: a branch passes its own build, and keeps the rest. Every image of every app that runs its own chart must get a version from one or the other, or the deploy fails: an instance never runs a tag from a values file or a chart's default. A member filled by a provider's chart (Postgres, Redis) or external takes none: its chart's values pin its image, like any configuration. So the namespace says where an instance runs, and `--version` what is particular to it, such as the branch's build.
 
-**3. Deploy and tear down an instance** by naming it with `--instance` (`-i`), such as the branch's slug or `mr-<iid>`:
+**3. Deploy and tear down an instance** by naming its namespace with `--namespace` (`-n`). You assemble it, from the stack and the branch's slug or `mr-<iid>`, say; it is one stack's, so the command names one `--stack`:
 
 ```console
-$ muster deploy --env temp --stack shop --instance mr-7 --version api=abc-123
+$ muster deploy --env temp --stack shop --namespace shop-mr-7 --version api=abc-123
 muster: printing only; add --yes to run
-helm upgrade --install shop-db charts/postgres --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --create-namespace -f -
-helm upgrade --install shop-cache charts/redis --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --create-namespace -f -
-helm upgrade --install shop-api charts/api --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --create-namespace -f -
-$ muster uninstall --env temp --stack shop --instance mr-7
+helm upgrade --install shop-db charts/postgres --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
+helm upgrade --install shop-cache charts/redis --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
+helm upgrade --install shop-api charts/api --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
+$ muster uninstall --env temp --stack shop --namespace shop-mr-7
 muster: printing only; add --yes to run
-helm uninstall shop-api --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --ignore-not-found
-helm uninstall shop-cache --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --ignore-not-found
-helm uninstall shop-db --kube-context minikube --namespace shop-temp-mr-7 --wait --timeout 3m --ignore-not-found
-kubectl delete namespace shop-temp-mr-7 --context minikube --ignore-not-found --wait --timeout 3m
+helm uninstall shop-api --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+helm uninstall shop-cache --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+helm uninstall shop-db --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+kubectl delete namespace shop-mr-7 --context minikube --ignore-not-found --wait --timeout 3m
 ```
 
-The api in `mr-7` reaches the Postgres and the Redis in `mr-7`. Uninstalling a whole stack removes every release, protected ones too, then the namespace with everything in it; running it again is fine. Uninstalling one app (`--app`) is an ordinary uninstall, and keeps the namespace.
+The api in `shop-mr-7` reaches the Postgres and the Redis in `shop-mr-7`. Uninstalling a whole stack removes every release, protected ones too, then the namespace with everything in it; running it again is fine. Uninstalling one app (`--app`) is an ordinary uninstall, and keeps the namespace.
+
+Since a teardown deletes the namespace, Muster refuses one of Kubernetes' own (`default`, `kube-*`), and one where a stack of the repository runs in an environment that stays. It can't see a namespace another repository uses, or one you gave another instance: keep those apart in the names you assemble, such as `<stack>-<branch>`.
 
 **How versions change, everywhere:**
 
 | | An environment that stays (dev, qa, prod) | An ephemeral environment (temp) |
 |---|---|---|
 | Its versions file | `versions set`, `promote` | `versions set` only |
-| A new build, in a pipeline | `ci gitlab --app api --tag 1.2.0 --commit …`: written to dev's file, committed, then promoted along the chain | `ci gitlab --instance mr-7 --version api=abc-123`: given to that deploy only, never written |
+| A new build, in a pipeline | `ci gitlab --app api --tag 1.2.0 --commit …`: written to dev's file, committed, then promoted along the chain | `ci gitlab --stack shop --namespace shop-mr-7 --version api=abc-123`: given to that deploy only, never written |
 | `--version` on a deploy | refused | overrides the versions file for that run |
 
 **The rules,** which `muster validate` and every command check:
 
-- An ephemeral tier is never production, and its environments have no `from` and are no environment's `from` (E001). Their namespace uses `{stack}`, `{env}` and `{instance}`, so a teardown deletes one stack of one instance, and sets `helm.createNamespace: true`; they are not `gitops` (E002).
+- An ephemeral tier is never production, and its environments have no `from` and are no environment's `from` (E001). They have no `namespace`, set `helm.createNamespace: true`, and are not `gitops` (E002).
 - An ephemeral environment's versions change only by `versions set`, and a deploy's `--version` (E003).
-- `--instance` is lowercase letters, digits and `-`, makes a namespace of at most 63 characters, is required in an ephemeral environment by `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback`, and refused elsewhere (E004).
+- `--namespace` is required in an ephemeral environment by `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback`, and refused elsewhere. It names one `--stack`, is a namespace of at most 63 characters, and is none of Kubernetes' own and none where a stack runs in an environment that stays (E004).
 
-**In GitLab:** `muster ci gitlab --instance <name>` gives a branch's pipeline: a deploy job per stack, and a stop job that GitLab runs when the branch is deleted ([CI.md](CI.md#a-branchs-instance)).
+**In GitLab:** `muster ci gitlab --stack <stack> --namespace <namespace>` gives a branch's pipeline: a deploy job, and a stop job that GitLab runs when the branch is deleted ([CI.md](CI.md#a-branchs-instance)).
 
 ## Pipelines
 
@@ -344,7 +345,7 @@ Each command's every flag, as `--help` prints it, is in [CLI.md](CLI.md).
 | `muster versions set\|promote … --write` | Changes a stack's image versions in one environment (the only file Muster writes); `set --confirm <env>` sets one past the chain, such as a rollback |
 | `muster ci gitlab [--stack <stack> \| --app <app>]` | Runs `muster-ci`, which prints a GitLab child pipeline for a matrix: a stage per tier, a job per stack or per app in each stack ([CI.md](CI.md#gitlab-child-pipelines)); its jobs only print their calls unless `--yes` is given. It reads the repository through `muster`, so a name the repository doesn't have, or a version Muster would refuse, fails generating, not a job |
 
-Every command that selects releases takes the same form, `muster <command> --env <env> --stack <stack> [--app <app>]`, and only flags, in any order: Muster reads no environment variables, so a command line always means the same thing. The stack is always named, even when an environment hosts only one, so a command means the same thing after a stack is added. Each selection flag has a short form for typing: `-e`, `-s`, `-a`, `-i` for `--instance`, and `-t` for `ci gitlab --tag`.
+Every command that selects releases takes the same form, `muster <command> --env <env> --stack <stack> [--app <app>]`, and only flags, in any order: Muster reads no environment variables, so a command line always means the same thing. The stack is always named, even when an environment hosts only one, so a command means the same thing after a stack is added. Each selection flag has a short form for typing: `-e`, `-s`, `-a`, `-n` for `--namespace`, and `-t` for `ci gitlab --tag`.
 
 | Selection | Selects |
 |---|---|
@@ -352,7 +353,7 @@ Every command that selects releases takes the same form, `muster <command> --env
 | `--app <app> --env <env> --stack <stack>` | Just that app in that stack |
 | `--env <env> --all-stacks` | Every stack the environment hosts |
 | `--app <app> --env <env> --all-stacks` | That app in every hosted stack that contains it |
-| `--instance <name>` with any of these | The instance of an [ephemeral environment](#branch-environments); required there, refused elsewhere |
+| `--namespace <namespace>` with any of these | The instance of an [ephemeral environment](#branch-environments): the namespace it runs in, with one `--stack`; required there, refused elsewhere |
 | `--version <app>[.<image>]=<tag>` with `deploy`, `values` or `releases` | Overrides the versions file of an [ephemeral environment](#branch-environments) for that run only, and is never written (repeatable); refused elsewhere |
 
 **Exit codes:** 0 when the command did what it says. 2 when the command line is wrong: an unknown command or flag, a missing, conflicting or malformed flag or argument, or a name the repository doesn't have where the command line uses it (an environment, stack or app that doesn't exist, a stack the environment doesn't host, an app not in the stack); fix the command. 1 when the command line is fine but the result isn't: the repository has a problem or refuses the change (validation errors, something disabled, a tag the environment doesn't take), or helm or kubectl failed; fix the repository or the cluster. 3 when there is nothing to do and that is not a mistake: from `versions promote --exit-unchanged`, when the environment already holds the versions of the one before, so nothing is written; and from `muster ci gitlab`, when the selection is valid but has no job (a promote where no environment it covers has a `from`, say), so it writes no pipeline and says why on stderr.

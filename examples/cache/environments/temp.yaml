@@ -1,9 +1,9 @@
-# temp: an instance per branch (--instance <branch>), each stack in a
-# namespace of its own, which the instance's teardown deletes.
+# temp: an instance per branch, each stack of each in the namespace every
+# command names (--namespace shop-<branch>), which the instance's teardown
+# deletes. So it has no namespace here.
 apiVersion: muster/v1alpha1
 cluster:
   context: minikube           # point this at your review cluster's kube context
-namespace: "{stack}-{env}-{instance}"
 helm:
   timeout: 3m
   createNamespace: true       # each instance creates its namespace

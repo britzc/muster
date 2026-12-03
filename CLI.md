@@ -20,8 +20,9 @@ Every command that selects releases takes the same form, in any order:
   muster <command> --env <env> --stack <stack> [--app <app>]
 --stack can be repeated, or replaced by --all-stacks for every stack <env> hosts.
 Without --app, every member of the stack. In an ephemeral environment, which has
-an instance per branch, --instance <name> names the instance. Short forms: -e,
--s, -a, -i, and -t for --tag.
+an instance per branch, --namespace <namespace> names the instance: the
+namespace it runs in, which you assemble, such as shop-<branch>. Short forms:
+-e, -s, -a, -n, and -t for --tag.
 
 Exit codes: 2 when the command line is wrong (an unknown command or flag, a
 missing, conflicting or malformed one, or a name the repository doesn't have);
@@ -73,8 +74,8 @@ Flags:
       --all-stacks            every stack the environment hosts
   -a, --app string            the app; without one, every member
   -e, --env string            the environment
-  -i, --instance string       the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                  the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+  -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
       --yes                   run the calls instead of printing them
@@ -241,8 +242,8 @@ Flags:
       --all-stacks            every stack the environment hosts
   -a, --app string            the app; without one, every member
   -e, --env string            the environment
-  -i, --instance string       the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                  JSON instead of a table
+  -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -274,8 +275,8 @@ Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
   -e, --env string          the environment
-  -i, --instance string     the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --yes                 run the calls instead of printing them
 
@@ -312,8 +313,8 @@ Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
   -e, --env string          the environment
-  -i, --instance string     the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --to string           the revision to go back to, for a single release (default: the previous one)
       --yes                 run the calls instead of printing them
@@ -334,7 +335,7 @@ only a "# skip" line with the reason. A protected release never gets an
 uninstall, and there is no flag to change that, except in a teardown.
 
 A teardown is an uninstall of a whole stack in an instance of an ephemeral
-environment (--instance): it removes every release, protected ones too, then
+environment (--namespace): it removes every release, protected ones too, then
 deletes the instance's namespace with kubectl, unless a member is disabled.
 
 Usage:
@@ -343,15 +344,15 @@ Usage:
 Examples:
   muster uninstall --env qa --stack customer-platform --yes
   muster uninstall --env prod --stack customer-platform --yes --confirm prod
-  muster uninstall --env temp --stack shop --instance pr-142 --yes # tear down a branch's instance
+  muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes # tear down a branch's instance
 
 Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
       --confirm string      the production environment being changed (required to uninstall from one)
   -e, --env string          the environment
-  -i, --instance string     the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --yes                 run the calls instead of printing them
 
@@ -392,7 +393,7 @@ Flags:
   -a, --app string            the app; without one, every member
   -e, --env string            the environment
       --explain               add the chart's defaults and a header per release
-  -i, --instance string       the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
+  -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -434,8 +435,8 @@ Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
   -e, --env string          the environment
-  -i, --instance string     the instance of an ephemeral environment, such as a branch's slug: its namespace's {instance}
       --json                JSON instead of a table
+  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
 
 Global Flags:
@@ -596,16 +597,20 @@ can't come after this one's: GitLab can't wait for a later stage (P006). A manua
 needs has allow_failure: false, so the one after it waits for it to run.
 
 Ephemeral environments (ephemeral: true on their tier) take an instance per
-branch, and only a pipeline with --instance <name> covers them; every other
-pipeline leaves them out. With --instance, the jobs are a job per stack of each
-ephemeral environment, running with --instance, in GitLab environment
-<env>/<instance>. A deploy pipeline adds a stop job per environment, which GitLab
-runs when the branch is deleted (on_stop), or after --auto-stop-in (default 1
-week): it tears the instance down with the calls muster uninstall --json
-gives, written into the job, so it needs no checkout of the deleted branch
-(GIT_STRATEGY: none). An instance runs its environment's versions file, and --version (repeatable) overrides one, such as the branch's build:
-each job passes it to muster deploy. Generating fails when a version is in
-neither.
+branch, and only a pipeline with --namespace <namespace> covers them; every
+other pipeline leaves them out. An ephemeral environment has no namespace of
+its own: the instance is the one in the namespace --namespace names, which the
+caller assembles, e.g. "shop-$CI_COMMIT_REF_SLUG". It is one stack's, so
+--stack is required, and the stack must be in one ephemeral environment, or
+--env names one. The deploy job runs muster deploy with --namespace, in GitLab
+environment <env>/<namespace>, and a deploy pipeline adds a stop job, which
+GitLab runs when the branch is deleted (on_stop), or after --auto-stop-in
+(default 1 week): it tears the instance down with the calls muster uninstall
+--json gives, written into the job, so it needs no checkout of the deleted
+branch (GIT_STRATEGY: none), and deletes the namespace. An instance runs its
+environment's versions file, and --version (repeatable) overrides one, such
+as the branch's build: each job passes it to muster deploy. Generating fails
+when a version is in neither.
 
 Versions, with --commit <script>: a job that changes a versions file runs
 '<script> pull' first, to start from the latest default branch, and
@@ -636,7 +641,7 @@ rollback, helm's previous revision in the cluster only, is for a person at a
 terminal, and has no pipeline job.
 
 Usage:
-  muster ci gitlab [-s <stack>] [-a <app>] [--by stack|app] [--action <action>] [-t <tag>] [--chart <version>] [--commit <script>] [--to <env>] [--yes] [flags]
+  muster ci gitlab [-s <stack>] [-a <app>] [--by stack|app] [--action <action>] [-t <tag>] [--chart <version>] [--commit <script>] [--to <env>] [-n <namespace>] [--yes] [flags]
 
 Examples:
   muster ci gitlab                                     # every deploy, printed only (a merge request)
@@ -651,27 +656,27 @@ Examples:
   muster ci gitlab --yes --stack hello --app web --tag 1.2.0 --commit ci/versions.sh  # ship web in hello only
   muster ci gitlab --yes --action restart --production=false  # restart every stack, off main
   muster ci gitlab --yes --action promote --commit ci/versions.sh --json | jq -r '.jobs[].environment'  # where a promote has jobs
-  muster ci gitlab --yes --instance "$CI_COMMIT_REF_SLUG" --version api="$CI_COMMIT_SHORT_SHA" --auto  # the branch's instance, with its api
+  muster ci gitlab --yes --stack shop --namespace "shop-$CI_COMMIT_REF_SLUG" --version api="$CI_COMMIT_SHORT_SHA" --auto  # the branch's instance of shop, with its api
 
 Flags:
       --action string         the command each job runs: deploy, uninstall, restart, promote or rollback (versions, then deploy) (default "deploy")
   -a, --app stringArray       only this app: a job per environment that deploys it
       --approve string        with --auto: this manual environment's jobs start themselves too; naming it approves them, as a schedule does
       --auto                  start the jobs of environments that aren't manual without waiting (manual in muster.yaml, by default the tier's production)
-      --auto-stop-in string   with --instance: when GitLab stops the instance's environments if nothing deploys to them (default "1 week")
+      --auto-stop-in string   with --namespace: when GitLab stops the instance's environments if nothing deploys to them (default "1 week")
       --by string             a job per stack an environment hosts (stack, the default), or per app in each of those stacks (app; --app implies it)
       --chart string          with --app: the version of its chart in a registry to ship, or roll back to
       --commit string         the pipeline's script that pulls the default branch before a versions change and commits and pushes it after the deploy
   -e, --env string            only this environment, such as the one a release train promotes into
       --image string          the jobs' image, e.g. $CI_JOB_IMAGE
-  -i, --instance string       only the ephemeral environments, for this instance of them, such as the branch's slug
       --json                  the pipeline as JSON, not YAML: its stages, and each job's name, environment, stack, app, needs and script; for a pipeline's own checks
+  -n, --namespace string      with --stack: only the ephemeral environments, for the instance in this namespace, such as shop-<branch>, which its stop job deletes
       --production            only production environments; --production=false for only the others
       --skip stringArray      an environment the pipeline never reaches (repeatable)
   -s, --stack stringArray     only this stack: a job per environment that hosts it
   -t, --tag string            with --app: the tag[@digest] to ship, or roll back to (the app's image named app when it has several)
       --to string             only this environment and the ones before it on its chain (from, in muster.yaml)
-      --version stringArray   with --instance: <app>[.<image>]=<tag>[@<digest>] over the environment's versions file, for its deploys (repeatable)
+      --version stringArray   with --namespace: <app>[.<image>]=<tag>[@<digest>] over the environment's versions file, for its deploys (repeatable)
       --yes                   jobs run their helm and kubectl calls; without it, they only print them
 
 Global Flags:
