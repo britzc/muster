@@ -2,6 +2,12 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.20.0 (2026-12-03)
+
+**Tested**
+
+- **The end-to-end test on minikube covers V009:** a deploy of an instance skips a `--version` for an app of another stack and for a provider's chart, and runs what it ran; one for an image the app lacks is still V002; and `muster ci gitlab` leaves another stack's version out of the deploy job.
+
 ## v0.19.0 (2026-12-03)
 
 **Breaking**
