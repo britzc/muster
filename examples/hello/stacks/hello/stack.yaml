@@ -4,3 +4,8 @@ members:            # deploy order: the database, the app, then nginx in front o
   - mongodb
   - web
   - nginx
+defaults:           # in every environment, unless its stacks/hello/<env>.yaml says otherwise
+  members:
+    mongodb:                       # in the stack, but not deployed until web uses it
+      disabled: true
+      reason: Not used yet; web gets a database in 1.2.0 (HELLO-12)

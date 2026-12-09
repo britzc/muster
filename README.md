@@ -78,7 +78,7 @@ hello  web      sidecar  1.37.0         stacks/hello/dev.versions.yaml  no      
 hello  nginx    app      1.27.4-alpine  stacks/hello/dev.versions.yaml  no        -
 ```
 
-**See the values each release gets.** Later layers win (app → environment → stack in environment → wiring → versions), and every key names the file that set it. nginx gets web's url through wiring, so nothing names it by hand:
+**See the values each release gets.** Later layers win (app → environment → stack defaults → stack in environment → wiring → versions), and every key names the file that set it. nginx gets web's url through wiring, so nothing names it by hand:
 
 ```console
 $ muster values --app web --env qa --stack hello
@@ -226,7 +226,7 @@ members:
 - **Everything still reads it.** `list`, `releases` and `versions` show a DISABLED and a REASON column (and `disabled` and `reason` in `--json`), `values` still prints its values, and `validate` still checks it, so nothing breaks unnoticed while it's off. Apps that need it still get its outputs: a disabled app keeps running at the version it has.
 - **A reason is required**, and only with `disabled: true` (S001). Lifting it is removing those lines, in a commit, so Git records who did and when. There is no flag to override it.
 
-In the hello example, `mongodb` is disabled in every environment: it is part of the stack and its version is recorded, but nothing deploys it until web uses it.
+In the hello example, `mongodb` is disabled in every environment, once, under `defaults` in `stacks/hello/stack.yaml`: it is part of the stack and its version is recorded, but nothing deploys it until web uses it.
 
 ## Branch environments
 
@@ -310,9 +310,25 @@ Three places, and one rule: **anything that isn't the app's own default goes in 
 |---|---|---|
 | The app, everywhere | `apps/<app>/values.yaml` | the app team |
 | Every release in one environment (ingress class, storage class, pull policy) | `environments/<env>.yaml` → `values:` | the platform team |
+| One member in one stack, the same in every environment | `stacks/<stack>/stack.yaml` → `defaults.values.<app>` | the stack owner |
 | One member in one stack in one environment (replicas, hosts, resources, log level), whatever chart it runs: its own, a mock's or a provider's | `stacks/<stack>/<env>.yaml` → `values.<app>` | the stack owner |
 
-Later wins, so the stack's environment file has the last word: app → environment → stack in environment, then wiring outputs and image versions ([the full layer order](SCHEMA.md#layer-order)). Comparing qa with prod for a stack is `diff stacks/<stack>/qa.yaml stacks/<stack>/prod.yaml`. Image tags are not values: they live in `stacks/<stack>/<env>.versions.yaml` ([`muster versions`](#versions)) and beat any tag in the values.
+Later wins, so the stack's environment file has the last word: app → environment → stack defaults → stack in environment, then wiring outputs and image versions ([the full layer order](SCHEMA.md#layer-order)).
+
+**A fact about an environment that several apps need, each at its own key, is a setting.** The environment holds the value once, and each app's values say where it goes, so a new environment adds its settings and no app or stack file changes:
+
+```yaml
+# environments/qa.yaml
+settings:
+  dbconn: Server=orders-db.qa.internal;Database=orders
+  redishost: redis.qa.internal
+
+# apps/orders/values.yaml               # apps/billing/values.yaml
+dbcon: "{env.dbconn}"                    connstring: "{env.dbconn}"
+redis: { host: "{env.redishost}" }       cache: { url: "redis://{env.redishost}:6379" }
+```
+
+References are filled in after the app, environment and stack layers are merged, so a stack that sets `dbcon` itself replaces the reference. `validate` checks every reference in every environment that deploys it ([SCHEMA.md §9](SCHEMA.md#setting-references)). Settings are plain text in Git: keep passwords in a Kubernetes Secret or the secrets file. Comparing qa with prod for a stack is `diff stacks/<stack>/qa.yaml stacks/<stack>/prod.yaml`. Image tags are not values: they live in `stacks/<stack>/<env>.versions.yaml` ([`muster versions`](#versions)) and beat any tag in the values.
 
 | Folder | The question it answers | What Helm gets from it |
 |---|---|---|
@@ -337,6 +353,7 @@ Each command's every flag, as `--help` prints it, is in [CLI.md](CLI.md).
 | `muster releases [--app <app>] <selection>` | Prints the releases in deploy order, with everything needed to act on them; `--json` for scripts |
 | `muster values --app <app> <selection>` | Prints the values one release gets: the file to pass to `helm -f` |
 | `muster values [--app <app>] <selection> --explain` | The same values over the chart's defaults, with a header per release, for review |
+| `muster compare --env <env> --with <env> --stack <stack> [--app <app>]` | Prints what each member has differently in two environments: how it runs (mode, chart, provider, disabled), then every value Helm would get that differs, one key per line; `--json` for scripts |
 | `muster deploy [--app <app>] <selection>` | Prints the `helm upgrade --install` calls, in deploy order; `--yes` runs them `--json` gives them as data instead (each call's `argv`, or the `skip` reason, and a deploy's `values`), as `uninstall`, `restart` and `rollback` do, for a tool that writes the calls into a job; it runs nothing |
 | `muster uninstall [--app <app>] <selection>` | Prints the `helm uninstall` calls, in reverse order; `--yes` runs them, `--confirm <env>` too for a production environment. A whole stack in an instance of an [ephemeral environment](#branch-environments) also loses its namespace |
 | `muster restart [--app <app>] <selection>` | Prints a `kubectl rollout restart` per release, in order, each followed by a `rollout status` that waits; `--yes` runs them |

@@ -35,6 +35,7 @@ Usage:
 
 Available Commands:
   ci          Generate the pipelines a CI system runs Muster in (muster-ci): muster ci gitlab
+  compare     What a stack has differently in two environments
   deploy      Deploy the releases with helm, in order
   list        The environments, stacks or apps, and whether each is disabled
   releases    The releases, in deploy order, with their parameters
@@ -50,6 +51,36 @@ Flags:
       --repo string   repository, or any folder inside it (default ".")
 
 Use "muster [command] --help" for more information about a command.
+```
+
+### `muster compare`
+
+```text
+What a stack has differently in two environments: each member's mode, chart,
+provider and whether it is disabled, then every value Helm would see that
+differs, the chart's defaults included, one key per line. A key one
+environment doesn't set shows (not set). Values only: secrets, which Muster
+never opens, are left out. Nothing printed means no difference. --json gives
+stack, app, key, a, b and what (member or value).
+
+Usage:
+  muster compare --env <env> --with <env> --stack <stack> [flags]
+
+Examples:
+  muster compare --env qa --with prod --stack customer-platform
+  muster compare --env qa --with prod --stack customer-platform --app payments
+
+Flags:
+      --all-stacks          every stack the environment hosts
+  -a, --app string          the app; without one, every member
+  -e, --env string          the environment
+      --json                print the differences as JSON
+  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
+  -s, --stack stringArray   a stack the environment hosts (repeatable)
+      --with string         the environment to compare --env with
+
+Global Flags:
+      --repo string   repository, or any folder inside it (default ".")
 ```
 
 ### `muster deploy`

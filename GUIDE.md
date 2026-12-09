@@ -14,7 +14,9 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 |---|---|
 | An app's values everywhere | `apps/<app>/values.yaml` |
 | Everything about a stack in one environment: replicas, hosts, resources | `stacks/<stack>/<env>.yaml` |
+| What is the same for a stack in every environment it runs in | `defaults` in `stacks/<stack>/stack.yaml` |
 | What every release in an environment gets: ingress class, storage, pull policy | `environments/<env>.yaml` |
+| A fact several apps in an environment need: a connection string, a host, a domain | `settings` in `environments/<env>.yaml`, written once; each app's values refer to it as `"{env.<name>}"` at their own key |
 | Which version an environment runs | `stacks/<stack>/<env>.versions.yaml`, only with `muster versions` |
 | The tiers, the order of environments, and where each takes versions from | `tiers` in `muster.yaml` |
 | Where a stack runs | `environments` in `stacks/<stack>/stack.yaml` |
@@ -42,7 +44,8 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | See what there is | `muster list environments`, `muster list apps --stack hello` |
 | See what a stack deploys where | `muster releases --env qa --stack hello` |
 | See the values a release gets, and where each came from | `muster values --app web --env qa --stack hello` (`--explain` adds the chart's defaults) |
-| Compare two environments | `diff stacks/hello/qa.yaml stacks/hello/prod.yaml`, or diff two `muster values` |
+| See what differs between two environments | `muster compare --env qa --with prod --stack hello` |
+| Compare two environments | `muster compare --env qa --with prod --stack hello`, or `diff stacks/hello/qa.yaml stacks/hello/prod.yaml` for what is written |
 | See which versions run where | `muster versions --env prod --stack hello` |
 | Ship a version | `muster versions set web=1.2.0 --env dev --stack hello --write`, `muster deploy --app web --env dev --stack hello --yes`, and commit once it passes. Only the first environment of the chain takes `set` |
 | Ship an init container's or a sidecar's version | `muster versions set web.sidecar=1.37.0 --env dev --stack hello --write` (`web=…` alone sets web's image named `app`) |

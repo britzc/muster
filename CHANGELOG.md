@@ -2,6 +2,23 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.21.0 (2026-12-09)
+
+**Breaking**
+
+- **An environment's `values` hold only `global:` (S008).** They go to every chart in the environment, so anything else is one app's value, which goes in `stacks/<stack>/<env>.yaml`, or a value several apps need, which is a setting.
+
+**Added**
+
+- **`muster compare --env qa --with prod --stack <stack>`:** what each member has differently in two environments, how it runs and then every value Helm would get that differs, the chart's defaults included; `--json` for scripts.
+- **`validate` warns of repetition:** a member entry or value the same in every environment file of a stack is a default (M006); strings alike at several places in each environment, and differing between environments, are a setting (R005).
+- **Settings: a fact about an environment, written once.** `settings` in `environments/<env>.yaml` holds flat values, such as a connection string or a host, and any app's values refer to one as `"{env.<name>}"`, at whatever key its chart uses: `dbcon: "{env.dbconn}"` in one app, `connstring: "{env.dbconn}"` in another. A string that is only a reference takes the setting's type; one inside a longer string gives a string, and `{{env.x}}` is the literal text. References are filled in after the app, environment and stack layers are merged, so a stack that sets the key itself replaces the reference. `values --explain` names both the layer and the setting. `validate` checks setting names and types (R001), every reference in every environment that deploys it (R002) and references left unquoted (R003), and warns of a setting nothing refers to (R004). See [Setting references](SCHEMA.md#setting-references).
+- **Stack defaults: what is the same in every environment, written once.** `defaults` in `stacks/<stack>/stack.yaml` holds member entries and values as if written in every `<env>.yaml`. An entry there replaces the default entry whole; values there merge over the default values. So each environment file holds only what differs, and a stack the same everywhere needs none. See [Stacks](SCHEMA.md#7-stacks-stacksstackstackyaml).
+
+**Fixed**
+
+- **An empty map or list in a values file (`resources: {}`) no longer breaks the values Helm gets.** Muster wrote it on its own line, which isn't YAML, so `helm` failed to read the document. A chart default of `{}` that a later layer fills in is written as a block.
+
 ## v0.20.0 (2026-12-03)
 
 **Tested**
