@@ -2,6 +2,22 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.22.0 (2026-12-09)
+
+**Breaking**
+
+- **`{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` in a value are filled in.** A value that held one of them as text, for a chart that reads it so, now gets the environment's, the stack's and so on; write it `{{namespace}}` to keep the text. Nothing else that looks like a placeholder is touched, Helm templates (`"{{ .Release.Name }}"`) included.
+
+**Added**
+
+- **Placeholders in values.** `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` are filled in in the values people write (an app's or provider's `values.yaml`, an environment's `values`, a stack's `values.<app>` and `defaults`), and in settings, once the layers are merged: setting references first, then the placeholders in the result. So `dbname: "{stack}_{namespace}"` in `environments/temp.yaml` gives each branch's instance its own (`shop_shop-mr-7`), with no flag; in an environment that stays, `{namespace}` is its own. `{{namespace}}` gives the literal text, and a Helm template such as `"{{ .Release.Namespace }}"` passes through. See [Placeholders in values](SCHEMA.md#placeholders-in-values).
+- **`--setting <name>=<value>` overrides a setting for one run of an instance** (repeatable), on `values`, `releases`, `deploy` and `compare`, and on `muster ci gitlab --namespace`, which passes it to the deploy job: for a value only the pipeline knows, such as a URL it made. It replaces the environment's value as soon as it is read, so every reference sees it, with its placeholders filled in. It names a setting the environment has (R006), so `validate` checks the files alone and a typo fails, and is a number or bool when it reads as one (`replicas=3`), else a string (`version="1.10"` quoted). Only in an ephemeral environment (E005); nothing records it, so `values` and `compare` take it again. `values --explain` names it: `← --setting apiurl`.
+- **examples/cache:** each `temp` instance names itself after its namespace (`label: "temp {namespace}"`, as `global.environment`), and the end-to-end test overrides it with `--setting`, by hand and in a generated pipeline's deploy job.
+
+**Fixed**
+
+- **`muster compare` with an ephemeral environment.** `--namespace`, and `--version` and `--setting`, go to the side whose environment is ephemeral, so `compare --env temp --with qa --stack shop --namespace shop-mr-7` works instead of refusing the namespace for qa; and either side being ephemeral requires `--namespace`, instead of comparing hosts with an empty namespace (`shop-cache..svc.cluster.local`).
+
 ## v0.21.0 (2026-12-09)
 
 **Breaking**

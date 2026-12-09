@@ -258,6 +258,8 @@ $ muster versions set api=1.0 api.migrator=4.29.2 --env temp --stack shop --writ
 
 That file holds what every instance runs. Muster ties it to no other environment: keeping it current, say with what dev runs, is up to your pipelines, which know what your environments are called and what they mean. A deploy overrides any of it for that one run with `--version <app>[.<image>]=<tag>` (repeatable), which is never written: a branch passes its own build, and keeps the rest. Every image of every app that runs its own chart must get a version from one or the other, or the deploy fails: an instance never runs a tag from a values file or a chart's default. A member filled by a provider's chart (Postgres, Redis) or external takes none: its chart's values pin its image, like any configuration. So the namespace says where an instance runs, and `--version` what is particular to it, such as the branch's build.
 
+A setting can use placeholders, so each instance gets its own value without a flag: `dbname: "{stack}_{namespace}"` in `environments/temp.yaml` gives `shop_shop-mr-7` in `shop-mr-7`. A value that comes from outside the repository, such as a URL the pipeline made, overrides a setting for that run with `--setting <name>=<value>` (repeatable). The setting must be in the file too, so `validate` checks the files alone ([Placeholders in values](SCHEMA.md#placeholders-in-values)).
+
 **3. Deploy and tear down an instance** by naming its namespace with `--namespace` (`-n`). You assemble it, from the stack and the branch's slug or `mr-<iid>`, say; it is one stack's, so the command names one `--stack`:
 
 ```console

@@ -22,7 +22,7 @@ Status: **draft v1alpha1**. This is the contract for Muster's files and rules: w
   | `https://<repository>/<chart>`, e.g. `https://charts.example.com/stable/postgresql` | In a classic chart repository: its URL, then the chart's name | Pinned (below) |
 
   A chart in a registry is pinned to an exact version (`1.4.2`, `1.5.0-rc.1`; no ranges), so the same files always deploy the same chart: an app's own chart in its stack's versions file, as `<app>.chart` (section 10), so it moves between environments with `versions set` and `promote`; a provider's or a mock's in `chartVersion` beside it. **Muster never fetches a chart:** helm does, at deploy time, with the credentials it has (`helm registry login`, `helm repo add`), and the reference never holds credentials. So Muster can't read a remote chart's defaults: `values --explain` leaves them out, and each image of an app whose chart is in a registry must get its tag from the versions file or the values (V007).
-- **Placeholders.** A small fixed set may appear in output templates and in `namespace` only: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}`. In values, only setting references (`{env.<name>}`) are filled in. There are no expressions, functions or conditionals.
+- **Placeholders.** A small fixed set: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}`, in output templates, in `namespace` (`{stack}` and `{env}`), and in the values people write, settings included, where they are filled in with setting references (`{env.<name>}`) once the layers are merged ([Placeholders in values](#placeholders-in-values)). There are no expressions, functions or conditionals.
 
 ## 2. Repository layout
 
@@ -342,7 +342,7 @@ values:                               # every release in qa
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `settings` | map of name → string, number or bool | — | Facts about the environment that several apps need, each written once: a connection string, a host, a domain. They go to no release by themselves: an app's values refer to one by name, `"{env.<name>}"`, at whatever key its chart uses (below). A name starts with a letter and has only letters, digits and `_` (R001). Plain text in Git, so no credentials: a password stays in a Kubernetes Secret, or in the stack's secrets file |
+| `settings` | map of name → string, number or bool | — | Facts about the environment that several apps need, each written once: a connection string, a host, a domain. They go to no release by themselves: an app's values refer to one by name, `"{env.<name>}"`, at whatever key its chart uses (below). A setting may use placeholders, such as `dbname: "shop_{namespace}"`, which an ephemeral environment's instances each fill in with their own. A name starts with a letter and has only letters, digits and `_` (R001). In an instance, `--setting` overrides one for a run ([Placeholders in values](#placeholders-in-values)). Plain text in Git, so no credentials: a password stays in a Kubernetes Secret, or in the stack's secrets file |
 | `values` | values | — | Every release in the environment gets them, mocks and provider charts included: platform settings such as the ingress class, storage class or image pull policy. Only `global:`, which every chart accepts (S008): one app's value goes in the stack's file, and a value several apps need is a setting |
 | `gitops` | bool | `false` | A GitOps controller owns the releases: `muster deploy`, `uninstall`, `restart` and `rollback` make no call for them, and `releases` reports `gitops: true` so other callers skip them too |
 | `disabled` / `reason` | bool / string | `false` | `disabled: true` turns the whole environment off for changes; `reason` says why, and is required with it ([Disabling](README.md#disabling-an-environment-a-stack-or-an-app)) |
@@ -376,6 +376,32 @@ Deployed to qa, `orders` gets `dbcon: Server=orders-db.qa.internal;Database=orde
 - **Escaping.** `{{env.x}}` gives the literal text `{env.x}`. Nothing else is touched, so a Helm `tpl` string such as `"{{ .Release.Name }}"` passes through as it is.
 - **Checked everywhere it deploys.** `validate` resolves every hosted stack in every environment, so a reference to a setting one of them lacks is an error naming the file, the key, the environment and the setting (R002), before anything deploys.
 - **Shown by `values --explain`**, with both sources: `dbcon: Server=orders-db.qa.internal;…  # apps/orders/values.yaml ← environments/qa.yaml › settings.dbconn`.
+
+### Placeholders in values
+
+**The selection decides what combines; the values are filled in after.** `--env`, `--stack`, `--app` and `--namespace` pick the files, charts, release names, namespace and wiring. Once a cell's layers 1 to 3 are merged, its strings are filled in, in two steps: each `{env.<name>}` becomes the setting, then each placeholder in the result becomes the cell's: `{env}`, `{stack}`, `{app}`, `{release}` (the full release name) and `{namespace}`. So a setting may hold placeholders, and each app that refers to it gets its own:
+
+```yaml
+# environments/temp.yaml
+settings:
+  dbname: "{stack}_{namespace}"     # shop_shop-mr-7 in the instance in shop-mr-7
+
+# apps/api/values.yaml
+dbName: "{env.dbname}"
+ingress:
+  host: "{app}.{namespace}.review.example.com"
+```
+
+- **Escaping.** `{{namespace}}` gives the literal text `{namespace}`, as `{{env.x}}` gives `{env.x}`. A Helm `tpl` string such as `"{{ .Release.Namespace }}"` passes through as it is.
+- **Fit the pattern to where the value goes.** A namespace has `-` in it, so `"{stack}_{namespace}"` gives `shop_shop-mr-7`, which Postgres takes as a database name only quoted, and some systems not at all. Muster fills in the text as it is: choose a pattern the value's consumer accepts, or have the chart turn it into one (`{{ .Values.dbName | replace "-" "_" }}`).
+- **Not in outputs' values, versions, externals or secrets.** Outputs fill in their own placeholders (section 11); the others are never filled in.
+
+**`--setting <name>=<value>` overrides a setting for one run, in an instance of an ephemeral environment** (repeatable): on `values`, `releases`, `deploy` and `compare`, and on `muster ci gitlab --namespace`, which passes it to the deploy job. It replaces the environment's value as soon as it is read, so every reference, and every placeholder in what it gives, sees the new one: `--setting apiurl=https://mr-7.preview.example.com` for a URL the pipeline made, `--setting dbname=legacy` over `"{stack}_{namespace}"`.
+
+- **Only a setting the environment has.** Any other name is an error (R006), so a typo fails instead of changing nothing. A placeholder is no setting: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` are always the selection's, which also decides the files, charts and releases.
+- **Typed like YAML.** `replicas=3` gives a number and `tls=true` a bool, where the reference is the whole string; anything else is a string, and quoting keeps one: `version="1.10"`.
+- **Only in an instance.** An environment that stays has its settings in its file, and refuses `--setting` (E005). Nothing records a value given this way: `values`, `compare` and a redeploy of the instance show it only when given it again. Keep what can be derived from the namespace in the setting, with a placeholder, and give only what comes from outside the repository.
+- **Shown by `values --explain`:** `apiUrl: https://mr-7.preview.example.com  # apps/api/values.yaml ← --setting apiurl`.
 
 **Settings or a member?** Something the stack deploys in some environments and not others, such as Redis in the cluster in dev and ElastiCache in prod, is a member with a requirement (section 5): it gets a place in the deploy order and its wiring is checked. Settings are for facts that are only values in every environment: an endpoint run elsewhere, a domain, a region.
 
@@ -443,7 +469,7 @@ Muster resolves one whole stack in one environment at a time, in one pass, alway
 
 1. **Load** the stack's Muster files: environment, stack, stack in environment, externals and versions.
 2. **Check** them (section 12, structure rules).
-3. **Resolve each member** in member order: its mode, chart and outputs (placeholders filled in: `{release}` is `<prefix><stack>-<app><suffix>`, with the environment's `release.prefix` and `release.suffix`, `{namespace}` the environment's namespace for the stack), and which images it has.
+3. **Resolve each member** in member order: its mode, chart and outputs (placeholders filled in: `{release}` is `<prefix><stack>-<app><suffix>`, with the environment's `release.prefix` and `release.suffix`, `{namespace}` the environment's namespace for the stack, or the instance's), and which images it has.
 
    | `mode` (default `helm`) | Chart | Outputs, lowest → highest precedence |
    |---|---|---|
@@ -453,7 +479,7 @@ Muster resolves one whole stack in one environment at a time, in one pass, alway
 
 4. **Check the versions file** against those members and images.
 5. **Wire requirements.** For each requirement of each `helm` or `mock` cell: the member of the same stack providing the type, through `wiring` if more than one does. Exactly one source; a requirement no member meets is an error (add an external member for it). Resolution stops here if anything so far is an error.
-6. **Build each deployed cell's values**: its layers in order (below), merged into the values Helm gets, and merged over the chart's defaults for `values --explain`. Setting references are filled in once layers 1 to 3 are merged, from the environment's `settings`, before outputs and versions are added.
+6. **Build each deployed cell's values**: its layers in order (below), merged into the values Helm gets, and merged over the chart's defaults for `values --explain`. Setting references, then placeholders, are filled in once layers 1 to 3 are merged, from the environment's `settings` with any `--setting` over them, before outputs and versions are added.
 7. **Print** the selected cells. `muster deploy`, `uninstall`, `restart` and `rollback` build a call for each `helm` and `mock` cell, and run them with `--yes`; external cells, and every cell in a `gitops` environment, keep their place in the order with a reason instead. An uninstall of a whole stack in an ephemeral instance ends by deleting its namespace.
 
 ### Layer order
@@ -549,6 +575,7 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 | E002 | An ephemeral environment has no `namespace`, since each instance's is named with `--namespace`; it sets `helm.createNamespace: true`, and it is not `gitops`. `{instance}` is no placeholder in any `namespace` |
 | E003 | An ephemeral environment's versions file changes only by `versions set` (`promote` and `rollback` refuse it), and a base has none. `--version` overrides it for one run, and only an ephemeral environment takes it. `deploy` and `values` need a version, from one or the other, for each image of each app that runs its own chart, and for that chart when it is in a registry |
 | E004 | `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback` require `--namespace` in an ephemeral environment, and every command refuses it in any other. It names one `--stack`, and is a valid namespace of at most 63 characters that is not `default` or `kube-*` and not where a stack runs in an environment that stays, since the teardown deletes it |
+| E005 | `--setting` is only for an instance of an ephemeral environment |
 
 **Settings** (`settings` in an environment, and `"{env.<name>}"` in values)
 
@@ -559,6 +586,7 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 | R003 | A value that YAML read as a map with the single key `env.<name>` and no value is the reference `{env.<name>}` left unquoted: quote it |
 | R004 | Warning: a setting that no cell in the environment refers to |
 | R005 | Warning: strings at several places in the stacks' environment files are alike in each environment and differ between environments: a fact about each environment, which is a setting |
+| R006 | Each `--setting <name>=<value>` names a setting the environment has, once |
 
 **Disabled** (`disabled: true`)
 
@@ -576,7 +604,7 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 
 ## 13. Open decisions
 
-1. **Placeholders and references.** Output templates such as `"{release}-postgresql.{namespace}.svc.cluster.local"` use five fixed names in Muster files, and setting references (`"{env.<name>}"`) are the only substitution in values. The alternative, providers written as code, breaks "no execution from config". Not yet decided: whether a setting may use placeholders itself (`dbconn: Server=db;Database={namespace}`), which an ephemeral environment would want for a database per instance.
+1. **Placeholders and references.** Output templates such as `"{release}-postgresql.{namespace}.svc.cluster.local"` and the values people write use five fixed names, and setting references (`"{env.<name>}"`), filled in after the merge; `--setting` overrides a setting's value for one run of an instance. The alternative, providers written as code, breaks "no execution from config". A value a chart needs as the literal text `{namespace}` is written `{{namespace}}`.
 2. **Environment values and strict charts.** An environment's `values` go to every chart in it, so they are only `global:` (S008), which a chart with a strict `values.schema.json` still accepts.
 3. **Helm calls reference repo files.** The values come from Muster, but the chart folder and any secrets file are paths, so `deploy` runs helm from the repository root, and a pipeline needs a checkout of the same revision. `helm package` output or an OCI chart reference would remove that, later.
 4. **Comparing environments.** `diff stacks/customer-platform/qa.yaml stacks/customer-platform/prod.yaml` shows what is written differently; `muster compare --env qa --with prod --stack customer-platform` shows what Helm gets differently, with the chart's defaults, defaults, settings and wiring applied. Secrets stay out of it, since Muster never opens them.

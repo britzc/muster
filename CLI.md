@@ -61,7 +61,9 @@ provider and whether it is disabled, then every value Helm would see that
 differs, the chart's defaults included, one key per line. A key one
 environment doesn't set shows (not set). Values only: secrets, which Muster
 never opens, are left out. Nothing printed means no difference. --json gives
-stack, app, key, a, b and what (member or value).
+stack, app, key, a, b and what (member or value). When either environment is
+ephemeral, --namespace names its instance, and only that side takes it, with
+any --version and --setting.
 
 Usage:
   muster compare --env <env> --with <env> --stack <stack> [flags]
@@ -69,15 +71,18 @@ Usage:
 Examples:
   muster compare --env qa --with prod --stack customer-platform
   muster compare --env qa --with prod --stack customer-platform --app payments
+  muster compare --env temp --with qa --stack shop --namespace shop-mr-7
 
 Flags:
-      --all-stacks          every stack the environment hosts
-  -a, --app string          the app; without one, every member
-  -e, --env string          the environment
-      --json                print the differences as JSON
-  -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
-  -s, --stack stringArray   a stack the environment hosts (repeatable)
-      --with string         the environment to compare --env with
+      --all-stacks            every stack the environment hosts
+  -a, --app string            the app; without one, every member
+  -e, --env string            the environment
+      --json                  print the differences as JSON
+  -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
+      --setting stringArray   in an instance of an ephemeral environment: <name>=<value> over the environment's setting of that name, for this run only (repeatable)
+  -s, --stack stringArray     a stack the environment hosts (repeatable)
+      --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
+      --with string           the environment to compare --env with
 
 Global Flags:
       --repo string   repository, or any folder inside it (default ".")
@@ -107,6 +112,7 @@ Flags:
   -e, --env string            the environment
       --json                  the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
+      --setting stringArray   in an instance of an ephemeral environment: <name>=<value> over the environment's setting of that name, for this run only (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
       --yes                   run the calls instead of printing them
@@ -275,6 +281,7 @@ Flags:
   -e, --env string            the environment
       --json                  JSON instead of a table
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
+      --setting stringArray   in an instance of an ephemeral environment: <name>=<value> over the environment's setting of that name, for this run only (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -425,6 +432,7 @@ Flags:
   -e, --env string            the environment
       --explain               add the chart's defaults and a header per release
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
+      --setting stringArray   in an instance of an ephemeral environment: <name>=<value> over the environment's setting of that name, for this run only (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -641,7 +649,9 @@ GitLab runs when the branch is deleted (on_stop), or after --auto-stop-in
 branch (GIT_STRATEGY: none), and deletes the namespace. An instance runs its
 environment's versions file, and --version (repeatable) overrides one, such
 as the branch's build: each job passes it to muster deploy. Generating fails
-when a version is in neither.
+when a version is in neither. --setting <name>=<value> (repeatable) overrides
+the environment's setting of that name in the deploy, such as a URL the
+pipeline made; one {namespace} fills in needs none.
 
 Versions, with --commit <script>: a job that changes a versions file runs
 '<script> pull' first, to start from the latest default branch, and
@@ -703,6 +713,7 @@ Flags:
       --json                  the pipeline as JSON, not YAML: its stages, and each job's name, environment, stack, app, needs and script; for a pipeline's own checks
   -n, --namespace string      with --stack: only the ephemeral environments, for the instance in this namespace, such as shop-<branch>, which its stop job deletes
       --production            only production environments; --production=false for only the others
+      --setting stringArray   with --namespace: <name>=<value> over the environment's setting of that name, for its deploys (repeatable)
       --skip stringArray      an environment the pipeline never reaches (repeatable)
   -s, --stack stringArray     only this stack: a job per environment that hosts it
   -t, --tag string            with --app: the tag[@digest] to ship, or roll back to (the app's image named app when it has several)

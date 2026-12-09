@@ -17,9 +17,92 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | What is the same for a stack in every environment it runs in | `defaults` in `stacks/<stack>/stack.yaml` |
 | What every release in an environment gets: ingress class, storage, pull policy | `environments/<env>.yaml` |
 | A fact several apps in an environment need: a connection string, a host, a domain | `settings` in `environments/<env>.yaml`, written once; each app's values refer to it as `"{env.<name>}"` at their own key |
+| A value that differs per namespace, app or release: a database name, a hostname | `{namespace}`, `{app}`, `{release}`, `{stack}` or `{env}` in a setting or any value, filled in from the selection: `dbname: "{stack}_{namespace}"` ([SCHEMA](SCHEMA.md#placeholders-in-values)) |
+| A value only the pipeline knows, for one branch's instance | `--setting <name>=<value>` on the deploy, over a setting `environments/<env>.yaml` must also have; never written to a file |
 | Which version an environment runs | `stacks/<stack>/<env>.versions.yaml`, only with `muster versions` |
 | The tiers, the order of environments, and where each takes versions from | `tiers` in `muster.yaml` |
 | Where a stack runs | `environments` in `stacks/<stack>/stack.yaml` |
+
+## Static and ephemeral environments
+
+An environment that **stays** (dev, qa, prod) has its namespace in its file, and everything it runs is in the repository. An **ephemeral** one (temp) has an instance per branch, each in the namespace the command names with `--namespace`; a deploy may override a version or a setting for that run. Both resolve values the same way. The examples use [examples/cache](examples/cache), stack `shop`, app `api`.
+
+**Configure** a tier for each kind in `muster.yaml`, then an environment file each:
+
+```yaml
+# muster.yaml
+tiers:
+  - name: testing
+    environments:
+      qa: { from: dev }
+  - name: review
+    ephemeral: true                       # an instance per branch
+    environments:
+      temp: {}
+```
+
+```yaml
+# environments/qa.yaml: stays
+cluster: { context: qa-cluster }
+namespace: "{stack}-{env}"                # shop-qa
+settings:
+  dbname: "{stack}_{env}"                 # shop_qa
+  apiurl: https://api.qa.example.com
+values:
+  global: { environment: qa }
+```
+
+```yaml
+# environments/temp.yaml: ephemeral, so no namespace
+cluster: { context: review-cluster }
+helm: { createNamespace: true }           # each instance's deploy creates its namespace
+settings:
+  label: "temp {namespace}"               # temp shop-mr-7
+  dbname: "{stack}_{namespace}"           # shop_shop-mr-7: a database per instance, with no flag
+  apiurl: https://api.review.example.com  # the default; a deploy may override it
+values:
+  global: { environment: "{env.label}" }
+```
+
+```yaml
+# apps/api/values.yaml: one file for every environment
+dbName: "{env.dbname}"
+apiUrl: "{env.apiurl}"
+ingressHost: "{app}.{namespace}.example.com"
+```
+
+**Call** them: the same commands, plus `--namespace` for an instance.
+
+| To… | Stays (qa) | Ephemeral (temp, the branch `mr-7`) |
+|---|---|---|
+| Check the files | `muster validate`: every setting a value refers to must be in each environment's file, temp's included | |
+| See the values | `muster values -e qa -s shop -a api` | `muster values -e temp -s shop -a api -n shop-mr-7` |
+| Deploy | `muster deploy -e qa -s shop --yes` | `muster deploy -e temp -s shop -n shop-mr-7 --version api=<tag> --yes` |
+| Compare | `muster compare -e qa --with prod -s shop` | `muster compare -e temp --with qa -s shop -n shop-mr-7` |
+| Tear down | `muster uninstall -e qa -s shop --yes` (keeps databases) | `muster uninstall -e temp -s shop -n shop-mr-7 --yes` (deletes everything, then the namespace) |
+| In CI | main's pipeline: `muster ci gitlab --yes …` | a branch's: `muster ci gitlab --yes --stack shop --namespace shop-mr-7 --version api=$CI_COMMIT_SHORT_SHA` |
+
+What `api` gets from the files above:
+
+| Value | qa | temp, `-n shop-mr-7` |
+|---|---|---|
+| `global.environment` | `qa` | `temp shop-mr-7` |
+| `dbName` | `shop_qa` | `shop_shop-mr-7` |
+| `apiUrl` | `https://api.qa.example.com` | `https://api.review.example.com` |
+| `ingressHost` | `api.shop-qa.example.com` | `api.shop-mr-7.example.com` |
+
+**Override a setting with `--setting <name>=<value>`**, only in an instance, for one run. It replaces the file's value as soon as it is read, and every value that refers to the setting gets the new one:
+
+| | Stays (qa) | Ephemeral (temp) |
+|---|---|---|
+| Override | refused, E005: change `environments/qa.yaml` and commit | `muster deploy -e temp -s shop -n shop-mr-7 --version api=<tag> --setting apiurl=https://mr-7.preview.example.com --setting dbname=legacy --yes` gives `apiUrl: https://mr-7.preview.example.com` and `dbName: legacy` |
+| Placeholders in an override | — | filled in: `--setting dbname={stack}_x_{namespace}` gives `shop_x_shop-mr-7` |
+| Types | — | `--setting replicas=3` is a number, `tls=true` a bool, anything else a string; `version="1.10"` keeps a string |
+| A name the file lacks | — | refused, R006: `environment temp has no setting "apiur"`; a setting needs a value in the file first |
+| In CI | — | `muster ci gitlab --yes --stack shop --namespace shop-mr-7 --version api=… --setting apiurl=$PREVIEW_URL` passes it to the deploy job |
+| See it | — | `muster values … -n shop-mr-7 --setting apiurl=… --explain` shows `apiUrl: https://mr-7.preview.example.com  # apps/api/values.yaml ← --setting apiurl`; `compare` takes it too |
+
+Nothing records an override: a later deploy, `values` or `compare` without it has the file's value. Keep what follows from the namespace in a setting with a placeholder, and pass only what comes from outside the repository, from one CI variable every job of the instance uses ([CI.md](CI.md#a-branchs-instance)). The details are in [SCHEMA.md](SCHEMA.md#placeholders-in-values).
 
 ## Start small
 
@@ -59,7 +142,8 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | Roll back fast, in the cluster only | `muster rollback --app web --env prod --stack hello --yes`: helm's previous revision, until the next deploy brings the repository's version back |
 | Freeze an environment, a stack or an app | `disabled: true` and a `reason` in its file, committed ([README](README.md#disabling-an-environment-a-stack-or-an-app)) |
 | Tear down | `muster uninstall --env qa --stack hello --yes` (`--confirm prod` for production; databases are never removed, except with a branch's instance) |
-| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --namespace shop-pr-142 --version api=<tag> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` for that run), then `muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes`, which also deletes the namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --stack shop --namespace shop-pr-142 --version … --auto` |
+| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --namespace shop-pr-142 --version api=<tag> --setting apiurl=<url> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` and `--setting` a setting of `environments/temp.yaml`, for that run only), then `muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes`, which also deletes the namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --stack shop --namespace shop-pr-142 --version … --setting … --auto` |
+| See an instance's values, or how it differs from qa | `muster values --app api --env temp --stack shop --namespace shop-pr-142 --explain` and `muster compare --env temp --with qa --stack shop --namespace shop-pr-142`, with the same `--version` and `--setting` as its deploy |
 
 Without `--yes`, `deploy`, `uninstall`, `restart` and `rollback` print the `helm` or `kubectl` calls they would make: run them that way first. The same holds for a generated pipeline: its jobs only print unless it was generated with `--yes`, and `versions set`, `promote` and `rollback` only print the new file unless given `--write`.
 

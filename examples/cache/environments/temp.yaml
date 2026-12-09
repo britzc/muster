@@ -7,6 +7,10 @@ cluster:
 helm:
   timeout: 3m
   createNamespace: true       # each instance creates its namespace
+settings:
+  # Each instance names itself after its namespace: "temp shop-mr-7". A pipeline
+  # can override it for one deploy: --setting label="review of !7".
+  label: "temp {namespace}"
 values:
   global:
-    environment: temp
+    environment: "{env.label}"
