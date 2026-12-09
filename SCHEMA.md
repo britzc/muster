@@ -10,7 +10,7 @@ Status: **draft v1alpha1**. This is the contract for Muster's files and rules: w
 
 - **Every Muster file starts with `apiVersion: muster/v1alpha1`.** Its kind comes from its name and place (`app.yaml`, `stack.yaml`, `<env>.yaml` …), so there is no `kind:` field.
 - **Unknown fields are errors.** A typo such as `memebers:` fails `validate` rather than being ignored.
-- **Values are plain Helm YAML, plus one kind of reference.** Under a `values:` key, or in an app's `values.yaml`, they are what Helm would take: no Muster keys, no includes. The one addition is `"{env.<name>}"` in a string, which Muster replaces with the environment's setting of that name (section 9). Muster merges the layers with Helm's own rules into one document per release, fills in the references and prints it (section 11).
+- **Values are plain Helm YAML.** Under a `values:` key, or in an app's `values.yaml`, they are what Helm would take: no Muster keys, no includes, nothing filled in. Muster merges the layers with Helm's own rules into one document per release, adds `global.muster` and the environment's settings as `global.env` ([What Muster adds](#what-muster-adds-to-the-values)), and prints it (section 11).
 - **Names** of apps, stacks, environments, providers and types are DNS-1123 labels: lowercase letters, digits and `-`, starting with a letter, at most 40 characters. The release name `<stack>-<app>`, with the environment's `release.prefix` and `release.suffix` if it sets them, must fit Helm's 53-character limit; `validate` checks it.
 - **Paths** are relative to the repository root and must stay inside it.
 - **Charts** are named in three ways, wherever a chart is named (an app's `chart`, a provider's, a mock member's):
@@ -22,7 +22,7 @@ Status: **draft v1alpha1**. This is the contract for Muster's files and rules: w
   | `https://<repository>/<chart>`, e.g. `https://charts.example.com/stable/postgresql` | In a classic chart repository: its URL, then the chart's name | Pinned (below) |
 
   A chart in a registry is pinned to an exact version (`1.4.2`, `1.5.0-rc.1`; no ranges), so the same files always deploy the same chart: an app's own chart in its stack's versions file, as `<app>.chart` (section 10), so it moves between environments with `versions set` and `promote`; a provider's or a mock's in `chartVersion` beside it. **Muster never fetches a chart:** helm does, at deploy time, with the credentials it has (`helm registry login`, `helm repo add`), and the reference never holds credentials. So Muster can't read a remote chart's defaults: `values --explain` leaves them out, and each image of an app whose chart is in a registry must get its tag from the versions file or the values (V007).
-- **Placeholders.** A small fixed set: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}`, in output templates, in `namespace` (`{stack}` and `{env}`), and in the values people write, settings included, where they are filled in with setting references (`{env.<name>}`) once the layers are merged ([Placeholders in values](#placeholders-in-values)). There are no expressions, functions or conditionals.
+- **Placeholders.** A small fixed set, only where Muster itself reads the result: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` in output templates, and `{stack}` and `{env}` in `namespace`. Never in values: a chart has `.Release` and `global.muster` ([What Muster adds](#what-muster-adds-to-the-values)). There are no expressions, functions or conditionals.
 
 ## 2. Repository layout
 
@@ -39,7 +39,7 @@ stacks/<stack>/<env>.externals.yaml       # outputs of external members in <env>
 stacks/<stack>/<env>.versions.yaml        # image versions to deploy in <env>, written by muster versions set or promote --write
 stacks/<stack>/<env>.<app>.secrets.yaml   # SOPS-encrypted values for one app in <env>
 
-environments/<env>.yaml                   # kube context, namespace, Helm settings, settings apps refer to, values for every release in <env>
+environments/<env>.yaml                   # kube context, namespace, Helm settings, settings (global.env), values for every release in <env>
 
 providers/<provider>/provider.yaml        # optional: user-defined providers
 providers/<provider>/values.yaml          # optional: defaults for a provider's chart
@@ -65,7 +65,7 @@ stacks/customer-platform/
 - **A stack file for an unknown environment, or one the stack doesn't list, is an error.** `stacks/customer-platform/qq.yaml` fails `validate` with "no environment `qq`; environments are: local, qa, prod", and a file for an environment missing from `environments` with "stack `customer-platform` does not run in …".
 - **What stays outside the stack folder, and why:** the app definition and its values (owned by the app team, shared by every stack), the environment (shared by every stack in it), and providers (shared by everything).
 - **Values live in three places**: the app (`apps/<app>/values.yaml`), the environment (`values` in `environments/<env>.yaml`) and the stack in the environment (`values.<app>` in `stacks/<stack>/<env>.yaml`). Anything that isn't the app's own default goes in the stack's environment file (section 11).
-- **A fact about an environment is written once, in the environment.** A database connection or a domain that every app in an environment uses is a setting (`settings` in `environments/<env>.yaml`), and each app's values refer to it by name where its chart wants it: `dbcon: "{env.dbconn}"`. The environment knows no chart's layout, and no app or stack repeats the value per environment (section 9).
+- **A fact about an environment is written once, in the environment.** A database connection or a domain that every app in an environment uses is a setting (`settings` in `environments/<env>.yaml`), which every release gets as `global.env.<name>` and each chart reads where it wants it. The environment knows no chart's layout (section 9).
 
 ## 3. Root: `muster.yaml`
 
@@ -329,7 +329,7 @@ helm:
   wait: true
   timeout: 10m
   createNamespace: true
-settings:                             # facts about qa that apps refer to as "{env.<name>}"
+settings:                             # facts about qa: every release gets them as global.env
   dbconn: Server=orders-db.qa.internal;Database=orders
   redishost: redis.qa.internal
   domain: qa.example.com
@@ -342,8 +342,8 @@ values:                               # every release in qa
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `settings` | map of name → string, number or bool | — | Facts about the environment that several apps need, each written once: a connection string, a host, a domain. They go to no release by themselves: an app's values refer to one by name, `"{env.<name>}"`, at whatever key its chart uses (below). A setting may use placeholders, such as `dbname: "shop_{namespace}"`, which an ephemeral environment's instances each fill in with their own. A name starts with a letter and has only letters, digits and `_` (R001). In an instance, `--setting` overrides one for a run ([Placeholders in values](#placeholders-in-values)). Plain text in Git, so no credentials: a password stays in a Kubernetes Secret, or in the stack's secrets file |
-| `values` | values | — | Every release in the environment gets them, mocks and provider charts included: platform settings such as the ingress class, storage class or image pull policy. Only `global:`, which every chart accepts (S008): one app's value goes in the stack's file, and a value several apps need is a setting |
+| `settings` | map of name → string, number or bool | — | Facts about the environment that several apps need, each written once: a connection string, a host, a domain. Every release gets them as `global.env.<name>`, which a chart reads (below). A name starts with a letter and has only letters, digits and `_` (R001). In an instance, `--set global.env.<name>=<value>` overrides one for a run ([`--set`](#overriding-values-in-an-instance---set)). Plain text in Git, so no credentials: a password stays in a Kubernetes Secret, or in the stack's secrets file |
+| `values` | values | — | Every release in the environment gets them, mocks and provider charts included: platform settings such as the ingress class, storage class or image pull policy. Only `global:`, which every chart accepts (S008): one app's value goes in the stack's file, and a value several apps need is a setting. Not `global.env` or `global.muster`, which Muster fills in |
 | `gitops` | bool | `false` | A GitOps controller owns the releases: `muster deploy`, `uninstall`, `restart` and `rollback` make no call for them, and `releases` reports `gitops: true` so other callers skip them too |
 | `disabled` / `reason` | bool / string | `false` | `disabled: true` turns the whole environment off for changes; `reason` says why, and is required with it ([Disabling](README.md#disabling-an-environment-a-stack-or-an-app)) |
 | `versions.tags` | regular expression | any tag | The image tags the environment takes, matched in full, e.g. `'[0-9]+\.[0-9]+\.[0-9]+'` for release tags only. Checked for every image of an app's own chart, wherever its tag comes from: the versions file, a values file or the chart's default (V004) |
@@ -352,56 +352,46 @@ values:                               # every release in qa
 | `release.prefix` / `release.suffix` | string / string | `""` / `""` | Added to every release name in the environment, like a Kustomize overlay's `namePrefix` and `nameSuffix`: `<prefix><stack>-<app><suffix>`. Lowercase letters, digits and `-`; a prefix doesn't start with `-` and a suffix doesn't end with it (S002). `{release}` in outputs, and so the wiring, uses the full name. Changing either renames every release: the next deploy installs new releases beside the old ones, which Muster doesn't remove, so uninstall the old ones first, and move a protected release's data by hand (CONCEPT.md section 11) |
 | `helm.wait` / `helm.timeout` / `helm.createNamespace` | bool / duration / bool | `true` / `5m` / `false` | `--wait` and `--timeout` on every helm call, and on the `kubectl delete namespace` of a teardown; `--create-namespace` on deploys, which an ephemeral environment requires (E002). With `wait`, `muster restart` waits for each restart with `kubectl rollout status --timeout`. A generated pipeline's job timeout is its calls' timeouts added up, plus 10 minutes |
 
-### Setting references
+### What Muster adds to the values
 
-**The environment holds the value, the app says where it goes.** Four apps that need the same database each refer to the setting at their own chart's key; the value is written once per environment, and each reference once per app:
+**Values reach Helm as written; Muster adds two blocks under `global`, which every chart accepts.** A chart reads them in its templates, and decides in its helpers what follows from them:
 
-```yaml
-# apps/orders/values.yaml
-dbcon: "{env.dbconn}"
-redis:
-  host: "{env.redishost}"
+| Key | What | From |
+|---|---|---|
+| `global.muster.env`, `.stack`, `.app` | The environment, the stack and the member the release is | The selection |
+| `global.env.<name>` | Each of the environment's settings, with its type | `settings` in `environments/<env>.yaml` |
 
-# apps/billing/values.yaml
-connstring: "{env.dbconn}"
-cache:
-  url: "redis://{env.redishost}:6379"
-```
-
-Deployed to qa, `orders` gets `dbcon: Server=orders-db.qa.internal;Database=orders` and `billing` gets the same value at `connstring`; deployed to prod, both get prod's. A new environment adds its settings, and no app or stack file changes.
-
-- **Where.** In any string value of layers 1 to 3 (section 11): an app's or a provider's `values.yaml`, an environment's `values` and a stack's `values.<app>`. Not in keys, outputs, externals, versions or secrets files, which Muster never opens. A stack that needs a different value for one app overrides the key in `values.<app>`, with a literal or another reference.
-- **Quoted.** `"{env.dbconn}"` needs its quotes: unquoted, YAML reads `{env.dbconn}` as a map, which `validate` reports (R003).
-- **Type.** A string that is only a reference takes the setting's type, so `replicas: "{env.replicas}"` with `replicas: 3` gives the number `3`. A reference inside a longer string gives a string.
-- **Escaping.** `{{env.x}}` gives the literal text `{env.x}`. Nothing else is touched, so a Helm `tpl` string such as `"{{ .Release.Name }}"` passes through as it is.
-- **Checked everywhere it deploys.** `validate` resolves every hosted stack in every environment, so a reference to a setting one of them lacks is an error naming the file, the key, the environment and the setting (R002), before anything deploys.
-- **Shown by `values --explain`**, with both sources: `dbcon: Server=orders-db.qa.internal;…  # apps/orders/values.yaml ← environments/qa.yaml › settings.dbconn`.
-
-### Placeholders in values
-
-**The selection decides what combines; the values are filled in after.** `--env`, `--stack`, `--app` and `--namespace` pick the files, charts, release names, namespace and wiring. Once a cell's layers 1 to 3 are merged, its strings are filled in, in two steps: each `{env.<name>}` becomes the setting, then each placeholder in the result becomes the cell's: `{env}`, `{stack}`, `{app}`, `{release}` (the full release name) and `{namespace}`. So a setting may hold placeholders, and each app that refers to it gets its own:
+They are a layer of their own, after the app's (or provider's) values and before the environment's (section 11), so a stack can still change one for one app in `values.<app>`, as Helm would. Helm gives the rest: `.Release.Name` (the full release name) and `.Release.Namespace` (an instance's own, in an ephemeral environment).
 
 ```yaml
-# environments/temp.yaml
+# environments/qa.yaml
 settings:
-  dbname: "{stack}_{namespace}"     # shop_shop-mr-7 in the instance in shop-mr-7
+  dbconn: Server=orders-db.qa.internal;Database=orders
+  redishost: redis.qa.internal
 
-# apps/api/values.yaml
-dbName: "{env.dbname}"
-ingress:
-  host: "{app}.{namespace}.review.example.com"
+# charts/orders/templates/_helpers.tpl
+{{- define "orders.dbcon" -}}
+{{ .Values.dbcon | default .Values.global.env.dbconn }}
+{{- end -}}
+{{- define "orders.dbname" -}}
+{{ .Values.global.muster.stack }}_{{ .Release.Namespace | replace "-" "_" }}
+{{- end -}}
 ```
 
-- **Escaping.** `{{namespace}}` gives the literal text `{namespace}`, as `{{env.x}}` gives `{env.x}`. A Helm `tpl` string such as `"{{ .Release.Namespace }}"` passes through as it is.
-- **Fit the pattern to where the value goes.** A namespace has `-` in it, so `"{stack}_{namespace}"` gives `shop_shop-mr-7`, which Postgres takes as a database name only quoted, and some systems not at all. Muster fills in the text as it is: choose a pattern the value's consumer accepts, or have the chart turn it into one (`{{ .Values.dbName | replace "-" "_" }}`).
-- **Not in outputs' values, versions, externals or secrets.** Outputs fill in their own placeholders (section 11); the others are never filled in.
+- **A chart you don't change** reads its own keys, not `global.env`. Write the value at its key in `stacks/<stack>/<env>.yaml` (`values.<app>`); `validate` warns where the same value is written for several apps (R005).
+- **Not in an environment's `values`:** `global.env` comes from `settings`, and `global.muster` from Muster (S008).
+- **Nothing in a value is filled in.** Up to v0.22, Muster filled in `{env.<name>}`, `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` in values and settings; one left there is an error naming where the chart finds it instead (R002), so it doesn't reach a chart as text. `{{namespace}}` is text, and a Helm `tpl` string such as `"{{ .Release.Name }}"` passes through.
+- **Shown by `values --explain`:** `dbconn: Server=… # environments/qa.yaml › settings` and `app: orders # muster`. `compare` leaves out `global.muster`, which differs between any two environments.
 
-**`--setting <name>=<value>` overrides a setting for one run, in an instance of an ephemeral environment** (repeatable): on `values`, `releases`, `deploy` and `compare`, and on `muster ci gitlab --namespace`, which passes it to the deploy job. It replaces the environment's value as soon as it is read, so every reference, and every placeholder in what it gives, sees the new one: `--setting apiurl=https://mr-7.preview.example.com` for a URL the pipeline made, `--setting dbname=legacy` over `"{stack}_{namespace}"`.
+### Overriding values in an instance: `--set`
 
-- **Only a setting the environment has.** Any other name is an error (R006), so a typo fails instead of changing nothing. A placeholder is no setting: `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` are always the selection's, which also decides the files, charts and releases.
-- **Typed like YAML.** `replicas=3` gives a number and `tls=true` a bool, where the reference is the whole string; anything else is a string, and quoting keeps one: `version="1.10"`.
-- **Only in an instance.** An environment that stays has its settings in its file, and refuses `--setting` (E005). Nothing records a value given this way: `values`, `compare` and a redeploy of the instance show it only when given it again. Keep what can be derived from the namespace in the setting, with a placeholder, and give only what comes from outside the repository.
-- **Shown by `values --explain`:** `apiUrl: https://mr-7.preview.example.com  # apps/api/values.yaml ← --setting apiurl`.
+**`--set [<app>:]<path>=<value>` puts a value over an instance's values for one run** (repeatable): on `values`, `releases`, `deploy` and `compare`, and on `muster ci gitlab --namespace`, which passes it to the deploy job. It is Helm's `--set`, merged by Muster as one more layer after the versions and before the secrets file (section 11), so `values`, `--explain` and `compare` show it: `apiurl: https://mr-7.preview.example.com # --set`.
+
+- **Whose.** A path in `global` goes to every release of the stack: `--set global.env.apiurl=https://mr-7.preview.example.com` overrides a setting. Any other path names the app: `--set api:replicaCount=1`. Without one it is an error, as is an app that isn't a member or is external (R006).
+- **Helm's syntax**, all but list indexes: `a=1,b=2` for several, `\.` for a dot in a key, `\,` for a comma in a value, `{a,b}` for a list. Typed as Helm types it: `true`, `false`, an integer without a leading zero, and `null`, which deletes the chart's default; anything else is a string, `1.10` and `007` included. A test renders each form with Helm's own `--set` and requires the same values.
+- **Not what Muster sets.** An image's tag comes from the versions file or `--version`, and a value wiring fills in from the member that meets the requirement: a path at or around either is an error (R006).
+- **A path written wrong** still gets set, as in Helm, so it changes nothing the chart reads: when no release it goes to has the path in its values or its chart's defaults, Muster warns (R007). A chart in a registry, whose defaults Muster can't read, is taken to have it.
+- **Only in an instance.** An environment that stays has its values in its files, and refuses `--set` (E005). Nothing records a value given this way: `values`, `compare` and a redeploy of the instance show it only when given it again.
 
 **Settings or a member?** Something the stack deploys in some environments and not others, such as Redis in the cluster in dev and ElastiCache in prod, is a member with a requirement (section 5): it gets a place in the deploy order and its wiring is checked. Settings are for facts that are only values in every environment: an endpoint run elsewhere, a domain, a region.
 
@@ -479,7 +469,7 @@ Muster resolves one whole stack in one environment at a time, in one pass, alway
 
 4. **Check the versions file** against those members and images.
 5. **Wire requirements.** For each requirement of each `helm` or `mock` cell: the member of the same stack providing the type, through `wiring` if more than one does. Exactly one source; a requirement no member meets is an error (add an external member for it). Resolution stops here if anything so far is an error.
-6. **Build each deployed cell's values**: its layers in order (below), merged into the values Helm gets, and merged over the chart's defaults for `values --explain`. Setting references, then placeholders, are filled in once layers 1 to 3 are merged, from the environment's `settings` with any `--setting` over them, before outputs and versions are added.
+6. **Build each deployed cell's values**: its layers in order (below), merged into the values Helm gets, and merged over the chart's defaults for `values --explain`. Nothing in them is filled in; a setting reference or placeholder Muster filled in up to v0.22 is an error (R002).
 7. **Print** the selected cells. `muster deploy`, `uninstall`, `restart` and `rollback` build a call for each `helm` and `mock` cell, and run them with `--yes`; external cells, and every cell in a `gitops` environment, keep their place in the order with a reason instead. An uninstall of a whole stack in an ephemeral instance ends by deleting its namespace.
 
 ### Layer order
@@ -488,17 +478,19 @@ Muster resolves one whole stack in one environment at a time, in one pass, alway
 |---|---|---|---|---|
 | 0 | Chart defaults | chart's `values.yaml` (applied by Helm) | same | same |
 | 1 | App | `apps/<app>/values.yaml` | `providers/<prov>/values.yaml` | — |
-| 2 | Environment | `environments/<env>.yaml` → `values` | same | same |
+| 2a | Muster | `global.muster` (`env`, `stack`, `app`), then `environments/<env>.yaml` → `settings` as `global.env` | same | same |
+| 2b | Environment | `environments/<env>.yaml` → `values` | same | same |
 | 3 | Stack | `stacks/<stack>/stack.yaml` → `defaults.values.<app>`, then `stacks/<stack>/<env>.yaml` → `values.<app>` | same | same |
 | 4 | Outputs | generated from wiring | same | same |
-| 5 | Versions | `<env>.versions.yaml` → `versions.<app>.<image>`, at each image's tag path | — | — |
+| 5a | Versions | `<env>.versions.yaml` → `versions.<app>.<image>`, at each image's tag path | — | — |
+| 5b | `--set` | in an instance, the command's `--set` for every release (a path in `global`) or this app | same | same |
 | 6 | Secrets | `<env>.<app>.secrets.yaml` (via `secrets://`) | same | — |
 
-In an ephemeral environment, layer 5 is the versions file with the command's `--version` over it, and an image in neither takes no tag from the layers before: the deploy fails (E003).
+In an ephemeral environment, layer 5a is the versions file with the command's `--version` over it, and an image in neither takes no tag from the layers before: the deploy fails (E003).
 
-**The rule: general to specific, and the stack's environment file has the last word.** The app's values hold its defaults, the environment adds what every release there needs, and the stack's environment file sets everything else about the app in that stack and environment. A `replicaCount` in `stacks/customer-platform/prod.yaml` wins over one in `apps/payments/values.yaml`. Only outputs, versions and secrets come later.
+**The rule: general to specific, and the stack's environment file has the last word.** The app's values hold its defaults, the environment adds what every release there needs, and the stack's environment file sets everything else about the app in that stack and environment. A `replicaCount` in `stacks/customer-platform/prod.yaml` wins over one in `apps/payments/values.yaml`. Only outputs, versions, `--set` and secrets come later.
 
-**Muster merges, Helm applies chart defaults.** Layers 1 to 5 are merged into one document the way Helm merges several `-f` files: maps merge, scalars and lists replace, and an explicit `null` is kept so Helm still deletes that key from the chart's defaults. Keys are compared the way Helm reads them (YAML 1.1, so `on`, `yes` and `true` are one key and `"on"` is another), and anchors, aliases and `<<` merge keys are resolved first. Helm receives the document on stdin (`-f -`) and applies the chart's `values.yaml` itself. A test renders every example release through `helm template` both ways (the layers as separate files, and Muster's document) and requires identical values; the separate files have their setting references filled in first, since Helm doesn't know them. A reference is filled in after merging, so the layer that wins a key decides which setting, if any, it gets: a stack's literal `dbcon` replaces the app's `"{env.dbconn}"` rather than being filled in by it. Secrets come last, as `-f secrets://…` after stdin, because Muster never opens them. Wiring outputs and then image versions therefore sit just before secrets, so a version from the versions file beats any tag in the values files.
+**Muster merges, Helm applies chart defaults.** Layers 1 to 5 are merged into one document the way Helm merges several `-f` files: maps merge, scalars and lists replace, and an explicit `null` is kept so Helm still deletes that key from the chart's defaults. Keys are compared the way Helm reads them (YAML 1.1, so `on`, `yes` and `true` are one key and `"on"` is another), and anchors, aliases and `<<` merge keys are resolved first. Helm receives the document on stdin (`-f -`) and applies the chart's `values.yaml` itself. A test renders every example release through `helm template` both ways (the layers as separate files, and Muster's document) and requires identical values, and another renders `--set` both ways (Muster's document, and the layers before it with Helm's own `--set`). Secrets come last, as `-f secrets://…` after stdin, because Muster never opens them. Wiring outputs, image versions and `--set` therefore sit just before secrets, so a version from the versions file beats any tag in the values files. Helm's own `--set` would beat secrets too; Muster's comes before them, and can't change an image's tag or a wired value (R006).
 
 ### Output
 
@@ -575,18 +567,17 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 | E002 | An ephemeral environment has no `namespace`, since each instance's is named with `--namespace`; it sets `helm.createNamespace: true`, and it is not `gitops`. `{instance}` is no placeholder in any `namespace` |
 | E003 | An ephemeral environment's versions file changes only by `versions set` (`promote` and `rollback` refuse it), and a base has none. `--version` overrides it for one run, and only an ephemeral environment takes it. `deploy` and `values` need a version, from one or the other, for each image of each app that runs its own chart, and for that chart when it is in a registry |
 | E004 | `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback` require `--namespace` in an ephemeral environment, and every command refuses it in any other. It names one `--stack`, and is a valid namespace of at most 63 characters that is not `default` or `kube-*` and not where a stack runs in an environment that stays, since the teardown deletes it |
-| E005 | `--setting` is only for an instance of an ephemeral environment |
+| E005 | `--set` is only for an instance of an ephemeral environment |
 
-**Settings** (`settings` in an environment, and `"{env.<name>}"` in values)
+**Settings and `--set`** (`settings` in an environment, values given on the command line)
 
 | Code | Rule |
 |---|---|
 | R001 | Every setting's name starts with a letter and has only letters, digits and `_`; its value is a string, number or bool |
-| R002 | Every `{env.<name>}` in the values a cell gets (layers 1 to 3) names a setting of that cell's environment. Checked for every hosted stack in every environment; the error names the file, the key, the environment and the setting, and lists the settings the environment has |
-| R003 | A value that YAML read as a map with the single key `env.<name>` and no value is the reference `{env.<name>}` left unquoted: quote it |
-| R004 | Warning: a setting that no cell in the environment refers to |
+| R002 | No value of layers 1 to 3, and no setting, holds a setting reference (`{env.<name>}`) or a placeholder (`{env}`, `{stack}`, `{app}`, `{release}`, `{namespace}`): Muster no longer fills them in, and the error says where the chart finds the value instead. `{{name}}` is text |
 | R005 | Warning: strings at several places in the stacks' environment files are alike in each environment and differ between environments: a fact about each environment, which is a setting |
-| R006 | Each `--setting <name>=<value>` names a setting the environment has, once |
+| R006 | Each `--set` is `[<app>:]<path>=<value>` in Helm's syntax, without a list index; a path outside `global` names an app, which is a member that runs a chart; and the path isn't an image's tag or a value wiring fills in |
+| R007 | Warning: a `--set` path that no release it goes to has, in its values or its chart's defaults |
 
 **Disabled** (`disabled: true`)
 
@@ -604,9 +595,9 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 
 ## 13. Open decisions
 
-1. **Placeholders and references.** Output templates such as `"{release}-postgresql.{namespace}.svc.cluster.local"` and the values people write use five fixed names, and setting references (`"{env.<name>}"`), filled in after the merge; `--setting` overrides a setting's value for one run of an instance. The alternative, providers written as code, breaks "no execution from config". A value a chart needs as the literal text `{namespace}` is written `{{namespace}}`.
+1. **Placeholders only where Muster reads them; values stay Helm's.** Output templates such as `"{release}-postgresql.{namespace}.svc.cluster.local"` use five fixed names, which Muster fills in for the wiring. Values are not filled in: a chart derives what it needs from `.Release`, `global.muster` and `global.env` in its helpers, and `--set` overrides a value for one run of an instance as Helm's does. The price: a chart Muster can't change reads only its own keys, so a fact several such charts need is written at each one's key. The alternative, providers written as code, breaks "no execution from config".
 2. **Environment values and strict charts.** An environment's `values` go to every chart in it, so they are only `global:` (S008), which a chart with a strict `values.schema.json` still accepts.
 3. **Helm calls reference repo files.** The values come from Muster, but the chart folder and any secrets file are paths, so `deploy` runs helm from the repository root, and a pipeline needs a checkout of the same revision. `helm package` output or an OCI chart reference would remove that, later.
 4. **Comparing environments.** `diff stacks/customer-platform/qa.yaml stacks/customer-platform/prod.yaml` shows what is written differently; `muster compare --env qa --with prod --stack customer-platform` shows what Helm gets differently, with the chart's defaults, defaults, settings and wiring applied. Secrets stay out of it, since Muster never opens them.
-5. **Repetition across stacks and environments.** A value that differs per environment and is shared by several apps, such as a connection string, is a setting: written once per environment, referred to once per app. A value or member entry that is the same in every environment of a stack is a default in `stack.yaml`; the price is that `diff qa.yaml prod.yaml` shows what is written differently, and `muster compare` the whole. `validate` warns where either could replace repetition (M006, R005).
+5. **Repetition across stacks and environments.** A value that differs per environment and is shared by several apps, such as a connection string, is a setting: written once per environment, read by each chart from `global.env`. A value or member entry that is the same in every environment of a stack is a default in `stack.yaml`; the price is that `diff qa.yaml prod.yaml` shows what is written differently, and `muster compare` the whole. `validate` warns where either could replace repetition (M006, R005).
 6. **No type files.** `types/<type>.yaml` was dropped to see whether it is needed. A type's contract is inferred from what its consumers map (section 4). Bring type files back if consumers disagree on output names in practice, or if a type needs optional outputs.

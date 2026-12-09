@@ -258,7 +258,7 @@ $ muster versions set api=1.0 api.migrator=4.29.2 --env temp --stack shop --writ
 
 That file holds what every instance runs. Muster ties it to no other environment: keeping it current, say with what dev runs, is up to your pipelines, which know what your environments are called and what they mean. A deploy overrides any of it for that one run with `--version <app>[.<image>]=<tag>` (repeatable), which is never written: a branch passes its own build, and keeps the rest. Every image of every app that runs its own chart must get a version from one or the other, or the deploy fails: an instance never runs a tag from a values file or a chart's default. A member filled by a provider's chart (Postgres, Redis) or external takes none: its chart's values pin its image, like any configuration. So the namespace says where an instance runs, and `--version` what is particular to it, such as the branch's build.
 
-A setting can use placeholders, so each instance gets its own value without a flag: `dbname: "{stack}_{namespace}"` in `environments/temp.yaml` gives `shop_shop-mr-7` in `shop-mr-7`. A value that comes from outside the repository, such as a URL the pipeline made, overrides a setting for that run with `--setting <name>=<value>` (repeatable). The setting must be in the file too, so `validate` checks the files alone ([Placeholders in values](SCHEMA.md#placeholders-in-values)).
+What follows from the namespace, such as a database per instance, the chart derives from `.Release.Namespace` in a helper, so each instance gets its own with no flag. A value that comes from outside the repository, such as a URL the pipeline made, overrides a value for that run with `--set`, as Helm's: `--set global.env.apiurl=<url>` for a setting every release gets, `--set api:replicaCount=1` for one app (repeatable). It can't change an image's tag, which is `--version`'s, or a wired value ([`--set`](SCHEMA.md#overriding-values-in-an-instance---set)).
 
 **3. Deploy and tear down an instance** by naming its namespace with `--namespace` (`-n`). You assemble it, from the stack and the branch's slug or `mr-<iid>`, say; it is one stack's, so the command names one `--stack`:
 
@@ -315,22 +315,18 @@ Three places, and one rule: **anything that isn't the app's own default goes in 
 | One member in one stack, the same in every environment | `stacks/<stack>/stack.yaml` → `defaults.values.<app>` | the stack owner |
 | One member in one stack in one environment (replicas, hosts, resources, log level), whatever chart it runs: its own, a mock's or a provider's | `stacks/<stack>/<env>.yaml` → `values.<app>` | the stack owner |
 
-Later wins, so the stack's environment file has the last word: app → environment → stack defaults → stack in environment, then wiring outputs and image versions ([the full layer order](SCHEMA.md#layer-order)).
+Later wins, so the stack's environment file has the last word: app → Muster's globals and settings → environment → stack defaults → stack in environment, then wiring outputs, image versions and, in an instance, `--set` ([the full layer order](SCHEMA.md#layer-order)).
 
-**A fact about an environment that several apps need, each at its own key, is a setting.** The environment holds the value once, and each app's values say where it goes, so a new environment adds its settings and no app or stack file changes:
+**A fact about an environment that several apps need is a setting.** The environment holds the value once, every release gets it as `global.env.<name>`, and each chart reads it where it wants it; every release also gets `global.muster` with its environment, stack and app:
 
 ```yaml
-# environments/qa.yaml
-settings:
-  dbconn: Server=orders-db.qa.internal;Database=orders
-  redishost: redis.qa.internal
-
-# apps/orders/values.yaml               # apps/billing/values.yaml
-dbcon: "{env.dbconn}"                    connstring: "{env.dbconn}"
-redis: { host: "{env.redishost}" }       cache: { url: "redis://{env.redishost}:6379" }
+# environments/qa.yaml                  # charts/orders/templates/_helpers.tpl
+settings:                                {{- define "orders.dbcon" -}}
+  dbconn: Server=orders-db.qa.internal   {{ .Values.global.env.dbconn }}
+  redishost: redis.qa.internal           {{- end -}}
 ```
 
-References are filled in after the app, environment and stack layers are merged, so a stack that sets `dbcon` itself replaces the reference. `validate` checks every reference in every environment that deploys it ([SCHEMA.md §9](SCHEMA.md#setting-references)). Settings are plain text in Git: keep passwords in a Kubernetes Secret or the secrets file. Comparing qa with prod for a stack is `diff stacks/<stack>/qa.yaml stacks/<stack>/prod.yaml`. Image tags are not values: they live in `stacks/<stack>/<env>.versions.yaml` ([`muster versions`](#versions)) and beat any tag in the values.
+Values are plain Helm: Muster fills nothing in, so what derives from a setting, the namespace or the release is the chart's. A chart you don't change gets the value at its own key in `stacks/<stack>/<env>.yaml` ([SCHEMA.md §9](SCHEMA.md#what-muster-adds-to-the-values)). Settings are plain text in Git: keep passwords in a Kubernetes Secret or the secrets file. Comparing qa with prod for a stack is `diff stacks/<stack>/qa.yaml stacks/<stack>/prod.yaml`. Image tags are not values: they live in `stacks/<stack>/<env>.versions.yaml` ([`muster versions`](#versions)) and beat any tag in the values.
 
 | Folder | The question it answers | What Helm gets from it |
 |---|---|---|

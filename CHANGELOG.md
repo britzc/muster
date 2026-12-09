@@ -2,6 +2,20 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.23.0 (2026-12-10)
+
+**Breaking**
+
+- **Values are plain Helm: Muster no longer fills in setting references or placeholders in them.** `"{env.<name>}"`, `{env}`, `{stack}`, `{app}`, `{release}` and `{namespace}` in an app's, provider's, environment's or stack's values, or in a setting, are now an error (R002) that says where the chart finds the value instead: `.Values.global.env.<name>`, `.Values.global.muster.<env|stack|app>`, `.Release.Name` or `.Release.Namespace`. A chart derives what it needs in its helpers; a chart you don't change gets the value at its own key in `stacks/<stack>/<env>.yaml`. Placeholders stay in output templates and `namespace`, which Muster reads itself.
+- **`--setting <name>=<value>` is now `--set [<app>:]<path>=<value>`**, Helm's `--set`, on `values`, `releases`, `deploy`, `compare` and `muster ci gitlab --namespace`. A setting is `--set global.env.<name>=<value>`.
+- **R003 (an unquoted reference) and R004 (an unused setting) are gone**, with the references they checked.
+
+**Added**
+
+- **Every release gets `global.muster` and `global.env`.** `global.muster` names its environment, stack and app; `global.env` holds the environment's settings, with their types. Both are a layer after the app's values and before the environment's, so a stack can still change one for an app. An environment's `values` can't set either (S008). `values --explain` marks them `# muster` and `# environments/<env>.yaml › settings`, and `compare` leaves `global.muster` out.
+- **`--set [<app>:]<path>=<value>` overrides any value of an instance for one run** (repeatable), in Helm's syntax: `a=1,b=2`, `\.` and `\,` escapes, `{a,b}` lists, and Helm's types (`true`, `false`, `null`, integers; `1.10` stays a string). A path in `global` goes to every release of the stack; any other names the app, `api:replicaCount=1`. It is a layer after the versions and before the secrets file, so `values --explain` marks it `# --set` and `compare` shows it. Refused for an image's tag (`--version` gives it), a value wiring fills in, a list index, or an app outside the stack (R006); a path no release has in its values or chart's defaults is a warning (R007). Only in an ephemeral environment (E005), and never recorded. A test checks each form against Helm's own `--set`.
+- **examples/cache:** the api chart's `_helpers.tpl` names each instance from `global.env.label` and its namespace (`temp shop-mr-7`), and the end-to-end test overrides it with `--set`, by hand and in a generated pipeline.
+
 ## v0.22.0 (2026-12-09)
 
 **Breaking**

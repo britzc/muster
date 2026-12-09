@@ -17,7 +17,7 @@ spec:
           imagePullPolicy: {{ .Values.global.imagePullPolicy | default .Values.image.pullPolicy }}
           args:
             - -listen=:5678
-            - -text=api in {{ .Values.global.environment }}, cache at {{ .Values.cache.host }}:{{ .Values.cache.port }} (tls {{ .Values.cache.tls }})
+            - -text=api in {{ include "api.environment" . }}, cache at {{ .Values.cache.host }}:{{ .Values.cache.port }} (tls {{ .Values.cache.tls }})
           env:
             - { name: REDIS_HOST, value: {{ .Values.cache.host | quote }} }
             - { name: REDIS_PORT, value: {{ .Values.cache.port | quote }} }

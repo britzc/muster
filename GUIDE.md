@@ -16,16 +16,53 @@ environment  →  one cluster (an AWS account and region) and its shared setting
 | Everything about a stack in one environment: replicas, hosts, resources | `stacks/<stack>/<env>.yaml` |
 | What is the same for a stack in every environment it runs in | `defaults` in `stacks/<stack>/stack.yaml` |
 | What every release in an environment gets: ingress class, storage, pull policy | `environments/<env>.yaml` |
-| A fact several apps in an environment need: a connection string, a host, a domain | `settings` in `environments/<env>.yaml`, written once; each app's values refer to it as `"{env.<name>}"` at their own key |
-| A value that differs per namespace, app or release: a database name, a hostname | `{namespace}`, `{app}`, `{release}`, `{stack}` or `{env}` in a setting or any value, filled in from the selection: `dbname: "{stack}_{namespace}"` ([SCHEMA](SCHEMA.md#placeholders-in-values)) |
-| A value only the pipeline knows, for one branch's instance | `--setting <name>=<value>` on the deploy, over a setting `environments/<env>.yaml` must also have; never written to a file |
+| A fact several apps in an environment need: a connection string, a host, a domain | `settings` in `environments/<env>.yaml`, written once; every release gets them as `global.env.<name>`, which your charts read. A chart you don't change gets the value at its own key in `stacks/<stack>/<env>.yaml` |
+| A value that follows from the namespace, app or release: a database name, a hostname | The chart, from `.Release.Namespace`, `.Release.Name` and `.Values.global.muster` (`env`, `stack`, `app`), in a helper in `_helpers.tpl` ([SCHEMA](SCHEMA.md#what-muster-adds-to-the-values)) |
+| A value only the pipeline knows, for one branch's instance | `--set [<app>:]<path>=<value>` on the deploy, as Helm's `--set`; never written to a file |
+| A secret | `stacks/<stack>/<env>.<app>.secrets.yaml`, encrypted with SOPS |
 | Which version an environment runs | `stacks/<stack>/<env>.versions.yaml`, only with `muster versions` |
 | The tiers, the order of environments, and where each takes versions from | `tiers` in `muster.yaml` |
 | Where a stack runs | `environments` in `stacks/<stack>/stack.yaml` |
 
+## Values, in one screen
+
+Values are plain Helm. Muster merges the layers, later wins, and fills nothing in:
+
+```
+app values  →  global.muster, global.env  →  environment values (global only)  →  stack defaults  →  stack in the environment
+            →  wiring  →  versions  →  --set (an instance only)  →  secrets
+```
+
+| In every release | Is | Read it in a chart as |
+|---|---|---|
+| `global.muster.env`, `.stack`, `.app` | where the release is | `{{ .Values.global.muster.stack }}` |
+| `global.env.<name>` | the environment's `settings`, with their types | `{{ .Values.global.env.dbconn }}` |
+| (from Helm) | the release's name and namespace | `{{ .Release.Name }}`, `{{ .Release.Namespace }}` |
+
+| `muster values --explain` marks a key | It came from |
+|---|---|
+| `# apps/api/values.yaml`, `# stacks/shop/qa.yaml › values.api` … | that file |
+| `# muster` | `global.muster` |
+| `# environments/qa.yaml › settings` | a setting |
+| `# wiring: cache ← member cache …` | the member that meets the requirement |
+| `# stacks/shop/qa.versions.yaml › versions.api.app`, `# --version …` | the versions file, or the command |
+| `# --set` | the command, in an instance |
+| `# charts/api/values.yaml (chart default)` | the chart; only with `--explain` |
+
+**Where logic goes:** anything derived (a database name from the namespace, a URL from a setting, a default when a setting is missing) is a helper in the chart's `templates/_helpers.tpl`. A chart you don't change, such as a public Postgres chart, reads only its own keys: write the value at its key in `stacks/<stack>/<env>.yaml`, or once in the provider's `values.yaml`.
+
+**From v0.22:** a `{env.<name>}` or placeholder left in a value or setting fails `validate` with R002, which says what replaces it:
+
+| Was, in values | Now, in the chart |
+|---|---|
+| `"{env.dbconn}"` | `{{ .Values.global.env.dbconn }}`, or the literal at the key of a chart you don't change |
+| `{namespace}`, `{release}` | `{{ .Release.Namespace }}`, `{{ .Release.Name }}` |
+| `{env}`, `{stack}`, `{app}` | `{{ .Values.global.muster.env }}`, `.stack`, `.app` |
+| `--setting dbname=x` | `--set global.env.dbname=x` |
+
 ## Static and ephemeral environments
 
-An environment that **stays** (dev, qa, prod) has its namespace in its file, and everything it runs is in the repository. An **ephemeral** one (temp) has an instance per branch, each in the namespace the command names with `--namespace`; a deploy may override a version or a setting for that run. Both resolve values the same way. The examples use [examples/cache](examples/cache), stack `shop`, app `api`.
+An environment that **stays** (dev, qa, prod) has its namespace in its file, and everything it runs is in the repository. An **ephemeral** one (temp) has an instance per branch, each in the namespace the command names with `--namespace`; a deploy may override a version or a value for that run. Both resolve values the same way: the layers are merged into plain Helm values, and the charts do the rest. The examples use [examples/cache](examples/cache), stack `shop`, app `api`.
 
 **Configure** a tier for each kind in `muster.yaml`, then an environment file each:
 
@@ -45,11 +82,9 @@ tiers:
 # environments/qa.yaml: stays
 cluster: { context: qa-cluster }
 namespace: "{stack}-{env}"                # shop-qa
-settings:
-  dbname: "{stack}_{env}"                 # shop_qa
+settings:                                 # every release: global.env.*
+  label: qa
   apiurl: https://api.qa.example.com
-values:
-  global: { environment: qa }
 ```
 
 ```yaml
@@ -57,25 +92,25 @@ values:
 cluster: { context: review-cluster }
 helm: { createNamespace: true }           # each instance's deploy creates its namespace
 settings:
-  label: "temp {namespace}"               # temp shop-mr-7
-  dbname: "{stack}_{namespace}"           # shop_shop-mr-7: a database per instance, with no flag
+  label: temp
   apiurl: https://api.review.example.com  # the default; a deploy may override it
-values:
-  global: { environment: "{env.label}" }
 ```
 
 ```yaml
-# apps/api/values.yaml: one file for every environment
-dbName: "{env.dbname}"
-apiUrl: "{env.apiurl}"
-ingressHost: "{app}.{namespace}.example.com"
+{{/* charts/api/templates/_helpers.tpl: the chart decides what follows from them */}}
+{{- define "api.dbName" -}}
+{{ .Values.global.muster.stack }}_{{ .Release.Namespace | replace "-" "_" }}
+{{- end -}}
+{{- define "api.environment" -}}
+{{ .Values.global.env.label }} {{ .Release.Namespace }}
+{{- end -}}
 ```
 
 **Call** them: the same commands, plus `--namespace` for an instance.
 
 | To… | Stays (qa) | Ephemeral (temp, the branch `mr-7`) |
 |---|---|---|
-| Check the files | `muster validate`: every setting a value refers to must be in each environment's file, temp's included | |
+| Check the files | `muster validate`, temp's included | |
 | See the values | `muster values -e qa -s shop -a api` | `muster values -e temp -s shop -a api -n shop-mr-7` |
 | Deploy | `muster deploy -e qa -s shop --yes` | `muster deploy -e temp -s shop -n shop-mr-7 --version api=<tag> --yes` |
 | Compare | `muster compare -e qa --with prod -s shop` | `muster compare -e temp --with qa -s shop -n shop-mr-7` |
@@ -86,23 +121,24 @@ What `api` gets from the files above:
 
 | Value | qa | temp, `-n shop-mr-7` |
 |---|---|---|
-| `global.environment` | `qa` | `temp shop-mr-7` |
-| `dbName` | `shop_qa` | `shop_shop-mr-7` |
-| `apiUrl` | `https://api.qa.example.com` | `https://api.review.example.com` |
-| `ingressHost` | `api.shop-qa.example.com` | `api.shop-mr-7.example.com` |
+| `global.env.label`, `global.env.apiurl` | `qa`, `https://api.qa.example.com` | `temp`, `https://api.review.example.com` |
+| `global.muster` | `{env: qa, stack: shop, app: api}` | `{env: temp, stack: shop, app: api}` |
+| the chart's `api.dbName` | `shop_shop_qa` | `shop_shop_mr_7` |
+| the chart's `api.environment` | `qa shop-qa` | `temp shop-mr-7` |
 
-**Override a setting with `--setting <name>=<value>`**, only in an instance, for one run. It replaces the file's value as soon as it is read, and every value that refers to the setting gets the new one:
+**Override a value with `--set [<app>:]<path>=<value>`**, only in an instance, for one run. It is Helm's `--set`, put over the merged values before the secrets file:
 
 | | Stays (qa) | Ephemeral (temp) |
 |---|---|---|
-| Override | refused, E005: change `environments/qa.yaml` and commit | `muster deploy -e temp -s shop -n shop-mr-7 --version api=<tag> --setting apiurl=https://mr-7.preview.example.com --setting dbname=legacy --yes` gives `apiUrl: https://mr-7.preview.example.com` and `dbName: legacy` |
-| Placeholders in an override | — | filled in: `--setting dbname={stack}_x_{namespace}` gives `shop_x_shop-mr-7` |
-| Types | — | `--setting replicas=3` is a number, `tls=true` a bool, anything else a string; `version="1.10"` keeps a string |
-| A name the file lacks | — | refused, R006: `environment temp has no setting "apiur"`; a setting needs a value in the file first |
-| In CI | — | `muster ci gitlab --yes --stack shop --namespace shop-mr-7 --version api=… --setting apiurl=$PREVIEW_URL` passes it to the deploy job |
-| See it | — | `muster values … -n shop-mr-7 --setting apiurl=… --explain` shows `apiUrl: https://mr-7.preview.example.com  # apps/api/values.yaml ← --setting apiurl`; `compare` takes it too |
+| Override | refused, E005: change the files and commit | `muster deploy -e temp -s shop -n shop-mr-7 --version api=<tag> --set global.env.apiurl=https://mr-7.preview.example.com --set api:replicaCount=1 --yes` |
+| Whose | — | a path in `global` goes to every release; any other names the app, `api:…` (R006 without one) |
+| Syntax and types | — | as Helm's: `a=1,b=2`, `\.` for a dot in a key, `\,` for a comma, `{a,b}` for a list; `3` is a number, `true` a bool, `null` deletes the chart's default, anything else a string (`1.10` included). No list index (`a[0]`) |
+| What it can't change | — | an image's tag (`--version`) or a value wiring fills in, R006 |
+| A path written wrong | — | warning R007 when no release it goes to has the path in its values or chart's defaults; Helm sets it all the same |
+| In CI | — | `muster ci gitlab --yes --stack shop --namespace shop-mr-7 --version api=… --set global.env.apiurl=$PREVIEW_URL` passes it to the deploy job |
+| See it | — | `muster values … -n shop-mr-7 --set … --explain` marks it `# --set`; `compare` takes it too |
 
-Nothing records an override: a later deploy, `values` or `compare` without it has the file's value. Keep what follows from the namespace in a setting with a placeholder, and pass only what comes from outside the repository, from one CI variable every job of the instance uses ([CI.md](CI.md#a-branchs-instance)). The details are in [SCHEMA.md](SCHEMA.md#placeholders-in-values).
+Nothing records an override: a later deploy, `values` or `compare` without it has the files' values. Keep what follows from the namespace in the chart, and pass only what comes from outside the repository, from one CI variable every job of the instance uses ([CI.md](CI.md#a-branchs-instance)). The details are in [SCHEMA.md](SCHEMA.md#what-muster-adds-to-the-values).
 
 ## Start small
 
@@ -127,8 +163,9 @@ Nothing records an override: a later deploy, `values` or `compare` without it ha
 | See what there is | `muster list environments`, `muster list apps --stack hello` |
 | See what a stack deploys where | `muster releases --env qa --stack hello` |
 | See the values a release gets, and where each came from | `muster values --app web --env qa --stack hello` (`--explain` adds the chart's defaults) |
-| See what differs between two environments | `muster compare --env qa --with prod --stack hello` |
-| Compare two environments | `muster compare --env qa --with prod --stack hello`, or `diff stacks/hello/qa.yaml stacks/hello/prod.yaml` for what is written |
+| See what differs between two environments | `muster compare --env qa --with prod --stack hello` for what Helm gets, or `diff stacks/hello/qa.yaml stacks/hello/prod.yaml` for what is written |
+| Give every app in an environment a fact | a `settings` entry in `environments/<env>.yaml`; each chart reads `.Values.global.env.<name>` |
+| Override a value in a branch's instance | `--set global.env.<name>=…` (every release) or `--set <app>:<path>=…` (one), on `deploy`, `values` and `compare` |
 | See which versions run where | `muster versions --env prod --stack hello` |
 | Ship a version | `muster versions set web=1.2.0 --env dev --stack hello --write`, `muster deploy --app web --env dev --stack hello --yes`, and commit once it passes. Only the first environment of the chain takes `set` |
 | Ship an init container's or a sidecar's version | `muster versions set web.sidecar=1.37.0 --env dev --stack hello --write` (`web=…` alone sets web's image named `app`) |
@@ -142,8 +179,8 @@ Nothing records an override: a later deploy, `values` or `compare` without it ha
 | Roll back fast, in the cluster only | `muster rollback --app web --env prod --stack hello --yes`: helm's previous revision, until the next deploy brings the repository's version back |
 | Freeze an environment, a stack or an app | `disabled: true` and a `reason` in its file, committed ([README](README.md#disabling-an-environment-a-stack-or-an-app)) |
 | Tear down | `muster uninstall --env qa --stack hello --yes` (`--confirm prod` for production; databases are never removed, except with a branch's instance) |
-| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --namespace shop-pr-142 --version api=<tag> --setting apiurl=<url> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` and `--setting` a setting of `environments/temp.yaml`, for that run only), then `muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes`, which also deletes the namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --stack shop --namespace shop-pr-142 --version … --setting … --auto` |
-| See an instance's values, or how it differs from qa | `muster values --app api --env temp --stack shop --namespace shop-pr-142 --explain` and `muster compare --env temp --with qa --stack shop --namespace shop-pr-142`, with the same `--version` and `--setting` as its deploy |
+| Deploy a branch, and tear it down | `muster deploy --env temp --stack shop --namespace shop-pr-142 --version api=<tag> --set global.env.apiurl=<url> --yes` (`--version` overrides `stacks/shop/temp.versions.yaml` and `--set` a value, as Helm's, for that run only), then `muster uninstall --env temp --stack shop --namespace shop-pr-142 --yes`, which also deletes the namespace ([README](README.md#branch-environments)); in CI, `muster ci gitlab --stack shop --namespace shop-pr-142 --version … --set … --auto` |
+| See an instance's values, or how it differs from qa | `muster values --app api --env temp --stack shop --namespace shop-pr-142 --explain` and `muster compare --env temp --with qa --stack shop --namespace shop-pr-142`, with the same `--version` and `--set` as its deploy |
 
 Without `--yes`, `deploy`, `uninstall`, `restart` and `rollback` print the `helm` or `kubectl` calls they would make: run them that way first. The same holds for a generated pipeline: its jobs only print unless it was generated with `--yes`, and `versions set`, `promote` and `rollback` only print the new file unless given `--write`.
 
@@ -153,7 +190,7 @@ Without `--yes`, `deploy`, `uninstall`, `restart` and `rollback` print the `helm
 |---|---|---|
 | An app | `charts/<app>/` (or `chart: oci://…`), `apps/<app>/app.yaml`, `apps/<app>/values.yaml` | List it in a stack's `stack.yaml` |
 | A stack | `stacks/<stack>/stack.yaml` with its members in deploy order, and the environments it runs in | `stacks/<stack>/<env>.yaml` where something differs |
-| An environment | `environments/<env>.yaml`: kube context, namespace, values | its name under `environments` in each stack it hosts (and `stacks/<stack>/<env>.yaml` where something differs), an entry under a tier in `muster.yaml` for its kind and where it sits in the chain, and its versions by `muster versions promote` (or `set`, if it is first) |
+| An environment | `environments/<env>.yaml`: kube context, namespace, settings, `global` values | its name under `environments` in each stack it hosts (and `stacks/<stack>/<env>.yaml` where something differs), an entry under a tier in `muster.yaml` for its kind and where it sits in the chain, and its versions by `muster versions promote` (or `set`, if it is first) |
 | An environment per branch | an environment as above, in a tier with `ephemeral: true`, with no namespace, `helm.createNamespace: true`, and no `from`; each branch is an instance of it, in the namespace `--namespace` names ([README](README.md#branch-environments)) | `muster validate` |
 
 `muster validate` says what is missing. The GitLab pipeline picks up new environments, stacks and apps by itself ([CI.md](CI.md#the-example-pipeline)); an ephemeral environment only in a pipeline generated with `--namespace` ([README](README.md#branch-environments)).
