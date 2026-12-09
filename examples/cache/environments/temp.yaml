@@ -8,7 +8,7 @@ helm:
   timeout: 3m
   createNamespace: true       # each instance creates its namespace
 settings:
-  # Every release gets it as global.env.label; the api's chart names each
+  # Every release gets it as global.muster.settings.label; the api's chart names each
   # instance after it and its namespace: "temp shop-mr-7". A pipeline can
-  # override it for one deploy: --set global.env.label="review of !7".
+  # override it for one deploy: --set global.muster.settings.label="review of !7".
   label: temp

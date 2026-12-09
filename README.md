@@ -258,7 +258,7 @@ $ muster versions set api=1.0 api.migrator=4.29.2 --env temp --stack shop --writ
 
 That file holds what every instance runs. Muster ties it to no other environment: keeping it current, say with what dev runs, is up to your pipelines, which know what your environments are called and what they mean. A deploy overrides any of it for that one run with `--version <app>[.<image>]=<tag>` (repeatable), which is never written: a branch passes its own build, and keeps the rest. Every image of every app that runs its own chart must get a version from one or the other, or the deploy fails: an instance never runs a tag from a values file or a chart's default. A member filled by a provider's chart (Postgres, Redis) or external takes none: its chart's values pin its image, like any configuration. So the namespace says where an instance runs, and `--version` what is particular to it, such as the branch's build.
 
-What follows from the namespace, such as a database per instance, the chart derives from `.Release.Namespace` in a helper, so each instance gets its own with no flag. A value that comes from outside the repository, such as a URL the pipeline made, overrides a value for that run with `--set`, as Helm's: `--set global.env.apiurl=<url>` for a setting every release gets, `--set api:replicaCount=1` for one app (repeatable). It can't change an image's tag, which is `--version`'s, or a wired value ([`--set`](SCHEMA.md#overriding-values-in-an-instance---set)).
+What follows from the namespace, such as a database per instance, the chart derives from `.Release.Namespace` in a helper, so each instance gets its own with no flag. A value that comes from outside the repository, such as a URL the pipeline made, overrides a value for that run with `--set`, as Helm's: `--set global.muster.settings.apiurl=<url>` for a setting every release gets, `--set api:replicaCount=1` for one app (repeatable). It can't change an image's tag, which is `--version`'s, or a wired value ([`--set`](SCHEMA.md#overriding-values-in-an-instance---set)).
 
 **3. Deploy and tear down an instance** by naming its namespace with `--namespace` (`-n`). You assemble it, from the stack and the branch's slug or `mr-<iid>`, say; it is one stack's, so the command names one `--stack`:
 
@@ -317,13 +317,14 @@ Three places, and one rule: **anything that isn't the app's own default goes in 
 
 Later wins, so the stack's environment file has the last word: app → Muster's globals and settings → environment → stack defaults → stack in environment, then wiring outputs, image versions and, in an instance, `--set` ([the full layer order](SCHEMA.md#layer-order)).
 
-**A fact about an environment that several apps need is a setting.** The environment holds the value once, every release gets it as `global.env.<name>`, and each chart reads it where it wants it; every release also gets `global.muster` with its environment, stack and app:
+**A fact about an environment that several apps need is a setting.** The environment holds the value once, and every release gets it as `global.muster.settings.<name>`, beside `global.muster.env`, `.stack` and `.app` (`globals` in `muster.yaml` renames the block, say to `platform`). A chart keeps its own key as its interface and falls back to the setting, so it still works with plain `helm`:
 
 ```yaml
 # environments/qa.yaml                  # charts/orders/templates/_helpers.tpl
-settings:                                {{- define "orders.dbcon" -}}
-  dbconn: Server=orders-db.qa.internal   {{ .Values.global.env.dbconn }}
-  redishost: redis.qa.internal           {{- end -}}
+settings:                                {{- define "orders.dbconn" -}}
+  dbconn: Server=orders-db.qa.internal   {{ .Values.database.connection
+                                            | default (dig "muster" "settings" "dbconn" "" .Values.global) }}
+                                         {{- end -}}
 ```
 
 Values are plain Helm: Muster fills nothing in, so what derives from a setting, the namespace or the release is the chart's. A chart you don't change gets the value at its own key in `stacks/<stack>/<env>.yaml` ([SCHEMA.md §9](SCHEMA.md#what-muster-adds-to-the-values)). Settings are plain text in Git: keep passwords in a Kubernetes Secret or the secrets file. Comparing qa with prod for a stack is `diff stacks/<stack>/qa.yaml stacks/<stack>/prod.yaml`. Image tags are not values: they live in `stacks/<stack>/<env>.versions.yaml` ([`muster versions`](#versions)) and beat any tag in the values.

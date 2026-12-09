@@ -79,7 +79,7 @@ Flags:
   -e, --env string            the environment
       --json                  print the differences as JSON
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
-      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.env.<name> is a setting (repeatable)
+      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.muster.settings.<name> is a setting (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
       --with string           the environment to compare --env with
@@ -112,7 +112,7 @@ Flags:
   -e, --env string            the environment
       --json                  the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
-      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.env.<name> is a setting (repeatable)
+      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.muster.settings.<name> is a setting (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
       --yes                   run the calls instead of printing them
@@ -281,7 +281,7 @@ Flags:
   -e, --env string            the environment
       --json                  JSON instead of a table
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
-      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.env.<name> is a setting (repeatable)
+      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.muster.settings.<name> is a setting (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -416,7 +416,7 @@ Global Flags:
 The values one release gets: every layer merged, with a comment on every key
 naming the file that set it. Every release also gets global.muster (its
 environment, stack and app, marked "# muster") and the environment's settings
-as global.env; in an instance, --set goes over them all ("# --set"). Helm
+as global.muster.settings; in an instance, --set goes over them all ("# --set"). Helm
 ignores the comments, so the output is the file for helm -f. --explain adds the chart's defaults and a header per
 release, for review; with --explain --app is optional.
 
@@ -434,7 +434,7 @@ Flags:
   -e, --env string            the environment
       --explain               add the chart's defaults and a header per release
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
-      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.env.<name> is a setting (repeatable)
+      --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.muster.settings.<name> is a setting (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
       --version stringArray   in an instance of an ephemeral environment: <app>[.<image>]=<tag>[@<digest>] over its versions file, for this run only (repeatable)
 
@@ -653,7 +653,7 @@ environment's versions file, and --version (repeatable) overrides one, such
 as the branch's build: each job passes it to muster deploy. Generating fails
 when a version is in neither. --set [<app>:]<path>=<value> (repeatable)
 overrides a value in the deploy, as Helm's --set does, such as a URL the
-pipeline made: a path in global for every release, global.env.<name> for a
+pipeline made: a path in global for every release, global.muster.settings.<name> for a
 setting, else <app>: names the release.
 
 Versions, with --commit <script>: a job that changes a versions file runs

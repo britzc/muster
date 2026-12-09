@@ -2,6 +2,24 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.24.0 (2026-12-10)
+
+**Breaking**
+
+- **Settings are under `global.muster.settings`, not `global.env`.** `global.env` is a common name, often a chart's own list of container environment variables, which Muster's map would have replaced. Everything Muster adds is now under `global.muster`: `env`, `stack`, `app` and `settings`. A chart reads `.Values.global.muster.settings.<name>`, and a setting is overridden with `--set global.muster.settings.<name>=<value>`. A chart's own `global.env` is untouched, and an environment's `values` may set it again; only `global.muster` is refused there (S008).
+
+**Changed**
+
+- **R007 warns only of a key beside the chart's own.** A `--set` key is suspect when the releases it goes to have the map that would hold it but not the key (`replicaCont` beside `replicaCount`). A key under a map the chart has no default for, such as `resources.limits.cpu`, no longer warns.
+- **`compare` shows settings that differ;** it leaves out only `global.muster.env`, which differs between any two environments.
+
+**Added**
+
+- **`validate` warns of a setting no chart reads (R004)**: one whose name is in no template of the charts the environment's releases run. An environment with a chart in a registry, which Muster can't read, is skipped.
+- **`globals` in `muster.yaml` names the block Muster gives every release** (default `muster`): `globals: platform` gives `global.platform.env`, `.stack`, `.app` and `.settings`, so charts needn't name a tool. Checked as a key (S002); S008, R002, R004, R005 and `compare` follow it.
+- **Charts keep their own keys as their interface, with the block as a fallback.** The docs show the pattern, `.Values.database.connection | default (dig "muster" "settings" "dbconn" "" .Values.global)`, so a chart still works with plain `helm`. examples/cache's api chart has its own `environmentLabel` first and the `label` setting as the fallback; the end-to-end test renders it with plain `helm template`, and checks that its own key wins over the setting.
+- **Docs:** `\:` escapes a colon in a `--set` key; CONCEPT says why an environment that stays changes only by a commit; R005 says a chart you don't change keeps a shared value at its own key.
+
 ## v0.23.0 (2026-12-10)
 
 **Breaking**

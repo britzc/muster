@@ -19,5 +19,8 @@ database:
   username: ""
   existingSecret: ""
 resources: {}
+# environmentLabel names where the api runs, with its namespace; without it,
+# the environment's label setting (global.muster.settings.label).
+environmentLabel: ""
 global:
   environment: ""

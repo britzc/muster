@@ -1,7 +1,10 @@
-{{/* Where the api runs: the environment's label setting and the instance's
-namespace when there is one (temp), else global.environment. */}}
+{{/* Where the api runs, as its answer says. The chart's own key,
+environmentLabel, comes first, so it works as any chart with plain helm; then
+the environment's label setting, which Muster gives every release as
+global.muster.settings.label; either with the instance's namespace. Without
+both, global.environment. */}}
 {{- define "api.environment" -}}
-{{- $label := dig "env" "label" "" .Values.global -}}
+{{- $label := .Values.environmentLabel | default (dig "muster" "settings" "label" "" .Values.global) -}}
 {{- if $label -}}
 {{ $label }} {{ .Release.Namespace }}
 {{- else -}}
