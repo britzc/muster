@@ -38,7 +38,7 @@ flowchart LR
     end
 
     list["muster list … --names<br/>the axes, in deploy order,<br/>without what is disabled"]
-    gen["muster ci gitlab<br/>a stage per tier,<br/>a job per stack"]
+    gen["ci/deploy.sh &lt;env&gt;<br/>a job per environment,<br/>every stack it hosts"]
 
     subgraph pipeline["Pipeline"]
         direction LR
@@ -57,13 +57,13 @@ flowchart LR
     repo --> list --> gen --> pipeline
 ```
 
-Each job runs one `muster deploy --env <env> --stack <stack> --yes`, which deploys the stack's cells in member order.
+Each job runs `muster deploy --env <env> --stack <stack> --yes` for every stack its environment hosts, which deploys each stack's cells as their requirements allow, several at once where they need nothing of each other.
 
 ## The principles
 
 ### One source of truth, and nothing else to keep in step
 
-A hand-written list of environments and jobs drifts from what is deployed: someone adds an environment and forgets the pipeline, or removes an app and leaves its job. Muster's pipelines name no environment, stack or app. They ask the repository (`muster list … --names`), so adding a stack file adds the stack to every pipeline that deploys it, and disabling something removes it from them. Reviewing the repository is reviewing what will deploy.
+A hand-written list of environments and jobs drifts from what is deployed: someone adds an environment and forgets the pipeline, or removes an app and leaves its job. A pipeline's jobs name no stack or app. They ask the repository (`muster list … --names`), so adding a stack file adds the stack to every pipeline that deploys it, and disabling something removes it from them. Reviewing the repository is reviewing what will deploy.
 
 ### Build once, promote the same thing
 
@@ -74,7 +74,7 @@ An app's pipeline builds an image once and records its tag in the versions file 
 Environments form a chain: each names the one it promotes from (`from` in `muster.yaml`), such as dev, then qa from dev, then prod from qa. The chain is the deploy order, and it is enforced twice:
 
 - **Versions:** an environment takes versions only by promotion from the one before it, so a version can't skip an environment, from any pipeline or laptop.
-- **Deploys:** in a generated pipeline, each deploy job needs the same stack's job in the environment before, so a stack that fails in qa never starts in prod.
+- **Deploys:** in the pipeline, each environment's job needs the job of the environment before, so a stack that fails in qa never starts in prod.
 
 Production jobs wait for a person by default (`manual`, which defaults to the tier's `production`), and only the main branch can reach production at all. A branch pipeline offers only test environments.
 
@@ -82,13 +82,13 @@ Production jobs wait for a person by default (`manual`, which defaults to the ti
 
 A cell is small enough to reason about and independent of the cells in other environments, so:
 
-- **Stacks don't wait for each other.** A stack's job in qa waits only for that stack's job in dev, so one stack failing holds up only that stack, and different stacks move along the chain at their own pace.
-- **Within an environment, one thing at a time.** A queue per environment (a GitLab `resource_group`) runs two jobs in the same environment one after the other, never at once. Inside a stack, members deploy in the stack's order.
-- **A failure stops only what comes after it.** A failed cell stops its own job and that stack's jobs in later environments, not the rest of the matrix. The pipeline shows which cells succeeded, and a retry reruns only the failed one.
+- **One job per environment, or per stack.** The example has a job per environment that deploys every stack it hosts, so one failing stack holds up the others' next environment too. A repository whose stacks should move along the chain at their own pace gives each stack its own jobs, each waiting only for the same stack's job in the environment before.
+- **Within an environment, one thing at a time.** A queue per environment (a GitLab `resource_group`) runs two jobs in the same environment one after the other, never at once. Inside a stack, each member deploys once the members it requires have, and members that need nothing of each other deploy at once.
+- **A failure stops what comes after it.** A failed cell stops its job, and the jobs of later environments. The job's log shows which cells succeeded, and a retry deploys them again, which changes nothing where nothing changed.
 
 ### Every change checked against everything it touches
 
-A change to an app's values affects every stack and environment it runs in. Before merging, `muster validate` resolves the whole matrix: every member's mode, every dependency met by exactly one member, every release name unique and within Helm's limits. The merge request's pipeline then prints every stack's deploy in every environment, as the same jobs main would run, without running them (no `--yes`). A change that breaks a cell three environments away fails the merge request, not a production deploy.
+A change to an app's values affects every stack and environment it runs in. Before merging, `muster validate` resolves the whole matrix: every member's mode, every dependency met by exactly one member, every release name unique and within Helm's limits. The merge request's pipeline then prints every stack's deploy in every environment, without running them (no `--yes`). A change that breaks a cell three environments away fails the merge request, not a production deploy.
 
 ### Repeatable deploys from desired state
 
@@ -137,4 +137,4 @@ Because a versions file is committed only after its deploy passed, a version in 
 
 ## Push, not reconcile
 
-Muster deploys a matrix when a pipeline asks it to, then stops. It doesn't watch the cluster and correct drift, as a GitOps controller does (Argo CD's ApplicationSets generate a similar matrix and keep reconciling it). Both are continuous delivery: Muster's pipelines are the delivery, and the repository stays the record of what should run. An environment owned by a GitOps controller is marked `gitops: true`, and Muster then leaves its deploys to the controller.
+Muster deploys a matrix when a pipeline asks it to, then stops. It doesn't watch the cluster and correct drift, as a GitOps controller does (Argo CD's ApplicationSets generate a similar matrix and keep reconciling it). Both are continuous delivery: the pipelines are the delivery, and the repository stays the record of what should run. An environment owned by a GitOps controller is marked `gitops: true`, and Muster then leaves its deploys to the controller.

@@ -37,6 +37,7 @@ stacks/<stack>/stack.yaml                 # members in deploy order, wiring, def
 stacks/<stack>/<env>.yaml                 # this stack in <env>: member modes, each member's values
 stacks/<stack>/<env>.externals.yaml       # outputs of external members in <env>, written by other tools
 stacks/<stack>/<env>.versions.yaml        # image versions to deploy in <env>, written by muster versions set or promote --write
+stacks/<stack>/<env>.secrets.yaml         # SOPS-encrypted values for every release of the stack in <env>
 stacks/<stack>/<env>.<app>.secrets.yaml   # SOPS-encrypted values for one app in <env>
 
 environments/<env>.yaml                   # kube context, namespace, Helm settings, settings (global.muster.settings), values for every release in <env>
@@ -73,7 +74,7 @@ The release flow: the kinds of environment (tiers) in deploy order, the environm
 
 ```yaml
 apiVersion: muster/v1alpha1
-tiers:                                # in deploy order: a stage each in a generated pipeline
+tiers:                                # in deploy order
   - name: development
     environments:
       dev: {}                         # first in its chain: versions are set here
@@ -94,13 +95,13 @@ tiers:                                # in deploy order: a stage each in a gener
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `tiers` | list | — | Required. The kinds of environment, in deploy order. A generated pipeline has a stage per tier, so environments of one tier share a stage. A tier named after one of GitLab's deployment tiers (`production`, `staging`, `testing`, `development`, `other`) is also the `deployment_tier` of its environments' jobs |
+| `tiers` | list | — | Required. The kinds of environment, in deploy order: a pipeline deploys one tier after another |
 | `tiers[].name` | name | — | A valid DNS-1123 label (S002), each tier once (S001) |
 | `tiers[].production` | bool | `false` | Its environments are production: `mock` members are an error (X003), `muster uninstall --yes` also needs `--confirm <env>`, and P005 warns when one takes its changes from nowhere |
 | `tiers[].ephemeral` | bool | `false` | Its environments have an instance per branch, each stack of each in the namespace `--namespace` names, which the instance's teardown deletes ([README](README.md#branch-environments)). Never production, no `from` to or from them (E001), and section 9 has what their files need (E002) |
-| `tiers[].manual` | bool | `production` | A person starts each of its environments' jobs in a generated pipeline, even with `--auto` |
+| `tiers[].manual` | bool | `production` | A person should start each deploy of its environments: for a pipeline to read (`muster list environments --env <env> --get manual`); Muster itself only reports it |
 | `tiers[].environments` | map | — | The tier's environments, by name. Every `environments/<env>.yaml` is in exactly one tier, and every name here has that file (S001, S004) |
-| `tiers[].environments.<env>.from` | environment name | — | The environment before this one: the start of a chain when left out. This one comes after it in deploy order, a generated pipeline's deploy job here needs the same stack's job there, and versions reach this one only by `versions promote` from it (V008). It hosts every stack this one hosts (P003, a warning) and runs as its own chart every app this one takes versions for (P004, a warning); an app it doesn't is set here directly. No loops (P002), and not from a later tier (P006, a warning: a pipeline can't wait for a later stage, so `ci gitlab` refuses it). Two environments may promote from the same one |
+| `tiers[].environments.<env>.from` | environment name | — | The environment before this one: the start of a chain when left out. This one comes after it in deploy order, so a pipeline's job here waits for the one there, and versions reach this one only by `versions promote` from it (V008). It hosts every stack this one hosts (P003, a warning) and runs as its own chart every app this one takes versions for (P004, a warning); an app it doesn't is set here directly. No loops (P002), and not from a later tier (P006, a warning: a pipeline that deploys tier by tier can't wait for a later one). Two environments may promote from the same one |
 | `tiers[].environments.<env>.manual` | bool | the tier's `manual` | The same as the tier's, for this environment only |
 | `globals` | key | `muster` | The key under `global` that Muster gives every release: `global.<globals>.env`, `.stack`, `.app` and `.settings` ([What Muster adds](#what-muster-adds-to-the-values)). A letter, then letters, digits and `_` (S002). Name it after your platform (`platform`) to keep tool names out of your charts; renaming it changes what every chart reads |
 
@@ -244,7 +245,7 @@ defaults:                    # as if written in every stacks/customer-platform/<
 | Field | Type | Meaning |
 |---|---|---|
 | `environments` | list of environment names | The environments that host the stack. Each exists (S004), once (S001). A stack listing none runs nowhere |
-| `members` | list of app names | The stack's apps, in deploy order. No duplicates |
+| `members` | list of app names | The stack's apps. A member deploys once the members it requires have, and at the same time as those it doesn't depend on; between those, this order decides what is printed first. No duplicates |
 | `wiring` | map of `<app>.<requirement>` → member | Picks the member that meets a requirement when more than one provides its type |
 | `defaults.members.<app>` | member entry (section 8) | The member's entry in every environment whose `<env>.yaml` has none. An entry there replaces this one whole, so `payments: {}` there means `helm` mode, enabled |
 | `defaults.values.<app>` | values | The member's values in every environment, merged under the values in `<env>.yaml`, which win. A member that is external in an environment takes none: it has no chart |
@@ -351,7 +352,7 @@ values:                               # every release in qa
 | `cluster.context` | string | — | Required unless `gitops` is `true`. `muster list environments --env <env> --get context` prints it, for a pipeline step that writes the kubeconfig |
 | `namespace` | string | — | Required, except in an ephemeral tier, which has none: each instance's is named with `--namespace` (E002). May use `{stack}` and `{env}`; filled in, it is a valid namespace of at most 63 characters: lowercase letters, digits and `-`, starting and ending with a letter or digit (S002). A namespace belongs to one repository: a teardown deletes all of it, and Muster can't see what another repository put there ([CONCEPT](CONCEPT.md) section 11) |
 | `release.prefix` / `release.suffix` | string / string | `""` / `""` | Added to every release name in the environment, like a Kustomize overlay's `namePrefix` and `nameSuffix`: `<prefix><stack>-<app><suffix>`. Lowercase letters, digits and `-`; a prefix doesn't start with `-` and a suffix doesn't end with it (S002). `{release}` in outputs, and so the wiring, uses the full name. Changing either renames every release: the next deploy installs new releases beside the old ones, which Muster doesn't remove, so uninstall the old ones first, and move a protected release's data by hand (CONCEPT.md section 11) |
-| `helm.wait` / `helm.timeout` / `helm.createNamespace` | bool / duration / bool | `true` / `5m` / `false` | `--wait` and `--timeout` on every helm call, and on the `kubectl delete namespace` of a teardown; `--create-namespace` on deploys, which an ephemeral environment requires (E002). With `wait`, `muster restart` waits for each restart with `kubectl rollout status --timeout`. A generated pipeline's job timeout is its calls' timeouts added up, plus 10 minutes |
+| `helm.wait` / `helm.timeout` / `helm.createNamespace` | bool / duration / bool | `true` / `5m` / `false` | `--wait` and `--timeout` on every helm call, and on the `kubectl delete namespace` of a teardown; `--create-namespace` on deploys, which an ephemeral environment requires (E002). With `wait`, `muster restart` waits for each restart with `kubectl rollout status --timeout`. A release waits for the members it requires, so a pipeline job's timeout should cover the timeouts along the longest chain of requirements, added up |
 
 ### What Muster adds to the values
 
@@ -393,7 +394,7 @@ database:
 
 ### Overriding values in an instance: `--set`
 
-**`--set [<app>:]<path>=<value>` puts a value over an instance's values for one run** (repeatable): on `values`, `releases`, `deploy` and `compare`, and on `muster ci gitlab --namespace`, which passes it to the deploy job. It is Helm's `--set`, merged by Muster as one more layer after the versions and before the secrets file (section 11), so `values`, `--explain` and `compare` show it: `apiurl: https://mr-7.preview.example.com # --set`.
+**`--set [<app>:]<path>=<value>` puts a value over an instance's values for one run** (repeatable): on `values`, `releases`, `deploy` and `compare`. It is Helm's `--set`, merged by Muster as one more layer after the versions and before the secrets file (section 11), so `values`, `--explain` and `compare` show it: `apiurl: https://mr-7.preview.example.com # --set`.
 
 - **Whose.** A path in `global` goes to every release of the stack: `--set global.muster.settings.apiurl=https://mr-7.preview.example.com` overrides a setting. Any other path names the app: `--set api:replicaCount=1`. Without one it is an error, as is an app that isn't a member or is external (R006).
 - **Helm's syntax**, all but list indexes: `a=1,b=2` for several, `\.` for a dot in a key, `\,` for a comma in a value, `{a,b}` for a list; `\:` for a colon in a key, since `:` ends the app. Typed as Helm types it: `true`, `false`, an integer without a leading zero, and `null`, which deletes the chart's default; anything else is a string, `1.10` and `007` included. A test renders each form with Helm's own `--set` and requires the same values.
@@ -453,12 +454,14 @@ versions:
 - **A rollback is `set --confirm <env>`.** `muster versions set payments=1.4.2 --confirm prod` sets a version in an environment with a `from` directly, the one way past the chain; the tag is still checked (V004). A later promote copies what the environment before runs, so roll that one back too, or ship a fix.
 - `set` and `promote` print the new file; with `--write` they replace it atomically.
 
-### `stacks/<stack>/<env>.<app>.secrets.yaml`
+### `stacks/<stack>/<env>.secrets.yaml` and `stacks/<stack>/<env>.<app>.secrets.yaml`
 
-A SOPS-encrypted Helm values file for one app in one environment, as used with the helm-secrets plugin.
+SOPS-encrypted Helm values files, as used with the helm-secrets plugin: the stack's for an environment, which every release of the stack there gets, and one app's, which only that app's release gets.
 
-- **Muster never decrypts it.** It checks the file exists and has SOPS metadata, puts it in the layer order, and emits it as `-f secrets://stacks/customer-platform/prod.payments.secrets.yaml`. helm-secrets decrypts it at deploy time, so Muster stays in line with "no secrets" (`CONCEPT.md` §10).
-- **It's one file per app** because each release must only receive its own secrets. One shared file would put every app's secrets into every Helm release.
+- **The stack's file is for secrets several releases read as values,** such as a token or a database password that charts take at a key of their own (`global.sessionSecret`), not only as a reference to a Kubernetes Secret. Every release Muster deploys in the stack and environment gets it, a mock too; an instance of an ephemeral environment gets `<env>.secrets.yaml` like any release there. Put only what several releases need in it: each of them receives all of it.
+- **The app's file is for that app alone,** and comes after the stack's, so its value wins for a key both set. Muster warns of such a key (S010): one of the two is likely a copy left behind. A mock member is not the app, so it never gets the app's file.
+- **Muster never decrypts them to deploy.** It puts them in the layer order and emits them after the values, the stack's first: `-f - -f secrets://stacks/customer-platform/prod.secrets.yaml -f secrets://stacks/customer-platform/prod.payments.secrets.yaml`. helm-secrets decrypts them at deploy time, so Muster stays in line with "no secrets" (`CONCEPT.md` §10). SOPS encrypts values, not keys, so Muster reads the keys without the key to decrypt: `values --explain` lists each file's keys in the order Helm gets them, and names the file a key overrides.
+- **`validate` checks them without decrypting:** each is a map of Helm values with SOPS metadata (S006), and is named for an environment the stack runs in and, for an app's, a member (S005). `validate --decrypt` also decrypts each with `helm secrets decrypt`, as a deploy would, which needs the keys (S009): for a pipeline that has them.
 - **References are still preferred.** Where a chart supports `existingSecret` or External Secrets, a secret *name* in `values:` or `outputs:` avoids SOPS files altogether.
 
 ## 11. Resolution
@@ -492,13 +495,13 @@ Muster resolves one whole stack in one environment at a time, in one pass, alway
 | 4 | Outputs | generated from wiring | same | same |
 | 5a | Versions | `<env>.versions.yaml` → `versions.<app>.<image>`, at each image's tag path | — | — |
 | 5b | `--set` | in an instance, the command's `--set` for every release (a path in `global`) or this app | same | same |
-| 6 | Secrets | `<env>.<app>.secrets.yaml` (via `secrets://`) | same | — |
+| 6 | Secrets | `<env>.secrets.yaml`, then `<env>.<app>.secrets.yaml` (via `secrets://`) | same | `<env>.secrets.yaml` only |
 
 In an ephemeral environment, layer 5a is the versions file with the command's `--version` over it, and an image in neither takes no tag from the layers before: the deploy fails (E003).
 
 **The rule: general to specific, and the stack's environment file has the last word.** The app's values hold its defaults, the environment adds what every release there needs, and the stack's environment file sets everything else about the app in that stack and environment. A `replicaCount` in `stacks/customer-platform/prod.yaml` wins over one in `apps/payments/values.yaml`. Only outputs, versions, `--set` and secrets come later.
 
-**Muster merges, Helm applies chart defaults.** Layers 1 to 5 are merged into one document the way Helm merges several `-f` files: maps merge, scalars and lists replace, and an explicit `null` is kept so Helm still deletes that key from the chart's defaults. Keys are compared the way Helm reads them (YAML 1.1, so `on`, `yes` and `true` are one key and `"on"` is another), and anchors, aliases and `<<` merge keys are resolved first. Helm receives the document on stdin (`-f -`) and applies the chart's `values.yaml` itself. A test renders every example release through `helm template` both ways (the layers as separate files, and Muster's document) and requires identical values, and another renders `--set` both ways (Muster's document, and the layers before it with Helm's own `--set`). Secrets come last, as `-f secrets://…` after stdin, because Muster never opens them. Wiring outputs, image versions and `--set` therefore sit just before secrets, so a version from the versions file beats any tag in the values files. Helm's own `--set` would beat secrets too; Muster's comes before them, and can't change an image's tag or a wired value (R006).
+**Muster merges, Helm applies chart defaults.** Layers 1 to 5 are merged into one document the way Helm merges several `-f` files: maps merge, scalars and lists replace, and an explicit `null` is kept so Helm still deletes that key from the chart's defaults. Keys are compared the way Helm reads them (YAML 1.1, so `on`, `yes` and `true` are one key and `"on"` is another), and anchors, aliases and `<<` merge keys are resolved first. Helm receives the document on stdin (`-f -`) and applies the chart's `values.yaml` itself. A test renders every example release through `helm template` both ways (the layers as separate files, and Muster's document) and requires identical values, and another renders `--set` both ways (Muster's document, and the layers before it with Helm's own `--set`). Secrets come last, as `-f secrets://…` after stdin, the stack's file then the app's, because Muster never decrypts them. Wiring outputs, image versions and `--set` therefore sit just before secrets, so a version from the versions file beats any tag in the values files. Helm's own `--set` would beat secrets too; Muster's comes before them, and can't change an image's tag or a wired value (R006).
 
 ### Output
 
@@ -516,8 +519,10 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 | S002 | Names of apps, stacks, environments, tiers, images and types are valid DNS-1123 labels of at most 40 characters; no image is named `chart` |
 | S003 | Every referenced chart folder exists and contains `Chart.yaml` |
 | S004 | Every referenced environment, stack, app and provider exists, including each environment a tier lists |
-| S005 | Every `stacks/<stack>/<env>*.yaml` file names an existing environment the stack lists in `environments` and, for secrets files, a member of the stack; `apps/<app>/` holds only `app.yaml` and `values.yaml` |
-| S006 | Every `*.secrets.yaml` file has SOPS metadata (checked without decrypting) |
+| S005 | Every `stacks/<stack>/<env>*.yaml` file is one of `<env>.yaml`, `<env>.externals.yaml`, `<env>.versions.yaml`, `<env>.secrets.yaml` and `<env>.<app>.secrets.yaml`, and names an existing environment the stack lists in `environments` and, for an app's secrets file, a member of the stack; `apps/<app>/` holds only `app.yaml` and `values.yaml` |
+| S006 | Every `*.secrets.yaml` file is a map of Helm values with SOPS metadata (checked without decrypting) |
+| S009 | With `validate --decrypt`: every `*.secrets.yaml` file decrypts with `helm secrets decrypt` to a map of Helm values |
+| S010 | Warning: a key in an app's secrets file is in the stack's secrets file for the environment too; the app's wins |
 | S008 | An environment's `values` hold only `global` |
 | S007 | A chart in a registry is `oci://<registry>/<path>/<chart>` or `https://<repository>/<chart>`, without credentials; a provider's or mock's has a `chartVersion` that is an exact version, and a chart in `charts/` has none |
 
@@ -527,7 +532,8 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 |---|---|
 | M003 | A `chart: none` app has at least one `provides` entry |
 | M004 | A stack lists each member once |
-| M005 | Warning: a member is listed before a member it requires |
+| M005 | Warning: a member is listed before a member it requires; it deploys after it all the same |
+| M007 | Warning: members require each other in a loop; those members deploy in member order |
 | M006 | Warning: a member entry, or a value under `values.<app>`, is the same in every environment file of a stack: it is a default (`defaults` in `stack.yaml`) |
 
 **Matrix** (every hosted stack in every environment)
@@ -565,7 +571,7 @@ Errors stop every command except `validate`. `validate` reports every problem, n
 | P003 | Warning: the environment before hosts every stack this one hosts; one it doesn't takes versions set directly, and its deploys wait for no other environment |
 | P004 | Warning: the environment before runs as its own chart every app this one takes versions for; one it mocks, or runs from a provider or as external, takes versions set directly, without running there first |
 | P005 | Warning: a production environment has a `from` when there are other environments, so nothing reaches it untested |
-| P006 | Warning: `from` names an environment in a later tier. A generated pipeline can't wait for a later stage, so `ci gitlab` refuses it |
+| P006 | Warning: `from` names an environment in a later tier. A pipeline that deploys tier by tier can't wait for a later one |
 
 **Ephemeral** (`ephemeral: true` on a tier: an instance per branch)
 

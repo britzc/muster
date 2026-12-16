@@ -1,37 +1,26 @@
-# The hello repository's pipeline. Every environment, stack and app comes from
-# muster list, so nothing here names one: adding an environment or a stack to
-# the repository adds it to the pipeline.
+# The hello repository's pipeline, written by hand: a job per environment,
+# along the chain dev, qa, prod, each running ci/deploy.sh, which runs
+# Muster's own commands for every stack the environment hosts. Muster makes
+# no pipeline; this file and ci/ are the repository's own, to change as it
+# needs.
 #
-#   merge request   validate, and print every deploy as the matrix's jobs
-#                   (no --yes: nothing changes, no deployment recorded)
-#   main            deploy every stack along the chain dev, qa, prod: each
-#                   stack in an environment only after it deployed in the one
-#                   before; dev and qa right away, prod as manual jobs
-#   Run pipeline    choose what to deploy, uninstall, restart, promote or
-#                   roll back; manual jobs to start
-#   API             the same inputs, from another system such as a customer
-#                   app (POST /projects/:id/pipeline with inputs); jobs start
-#                   themselves except in manual environments
-#   trigger         an app's pipeline ships a new image, or rolls one back
-#                   (see plan below)
-#   schedule        a pipeline schedule that sets the action input to promote
-#                   promotes along the chain, e.g. nightly into qa; with the
-#                   env input, one environment: a release train (below)
+#   merge request   validate, and print every deploy's helm calls (no --yes:
+#                   nothing changes)
+#   main            deploy every stack: dev, then qa, then prod, which waits
+#                   for a person
+#   Run pipeline    deploy, promote or roll back (the inputs below)
+#   API             the same inputs, from another system
+#   trigger         an app's pipeline ships a new image (see dev below)
+#   schedule        a schedule with action: promote promotes along the chain;
+#                   with env: prod, prod alone: a release train, whose prod
+#                   job starts itself, since the schedule's owner approved it
 #
-# The order of environments is in the repository: the tiers in muster.yaml,
-# a stage each, and each environment's from (qa from dev, prod from qa).
-# manual says whether a person starts an environment's jobs; by default the
-# production ones.
+# Only main deploys to prod. Protect the production environments in GitLab
+# (Settings > CI/CD > Protected environments) to enforce it there too, and add
+# required approvals to have their jobs wait for an approver.
 #
-# Only the default branch (main) deploys to every environment. A pipeline run
-# by hand from another branch offers only the non-production environments, for
-# testing a branch. Protect the production environments in GitLab (Settings >
-# CI/CD > Protected environments) to enforce it there too, and add required
-# approvals to have their jobs wait for an approver.
-#
-# The image is built from Muster's Dockerfile: muster and muster-ci (which
-# writes the child pipeline), helm with the helm-secrets plugin, sops, kubectl
-# and git.
+# The image is built from Muster's Dockerfile: muster, helm with the
+# helm-secrets plugin, sops, kubectl and git.
 #
 # Secrets: stacks/hello/<env>.web.secrets.yaml are SOPS-encrypted. muster
 # deploy passes them to helm as -f secrets://…, and helm-secrets decrypts them
@@ -41,50 +30,33 @@
 # below, and never commit the key.
 #
 # Cluster access comes from the job's kubeconfig; Muster only names the
-# context (cluster.context in environments/<env>.yaml). Either:
-#   - the GitLab agent for Kubernetes: set cluster.context to the agent's
-#     context, e.g. "platform/agents:qa", and GitLab provides the kubeconfig; or
-#   - a CI/CD variable KUBECONFIG of type File, holding contexts with the
-#     names used in environments/*.yaml.
-# Each environment can be a different cluster: every job deploys to one
-# environment and names its context. A step that needs the context before
-# Muster runs, such as a login that writes the kubeconfig, gets it with
-#   muster list environments --env "${CI_ENVIRONMENT_NAME%%/*}" --get context
-# (%%/* drops a branch instance's namespace: temp/shop-pr-142 is temp). It fails
-# when the environment names no context, so kubectl never falls back to the
-# active one. The child pipeline's jobs don't inherit default: or
-# before_script from this file, so they can't run such a step yet: give them
-# the kubeconfig with one of the two ways above.
+# context (cluster.context in environments/<env>.yaml): the GitLab agent for
+# Kubernetes, with cluster.context set to the agent's context, or a CI/CD
+# variable KUBECONFIG of type File. A login step that needs the context gets it
+# with: muster list environments --env <env> --get context
 #
-# Shipping and promoting commits stacks/<stack>/<env>.versions.yaml back to
-# the repository, once each environment's deploy has passed: ci/versions.sh
-# does the git, and needs a project access token with write_repository, in
-# the masked variable DEPLOY_TOKEN.
+# Shipping, promoting and rolling back commit stacks/<stack>/<env>.versions.yaml
+# back to the repository once the deploy passed: ci/versions.sh does the git,
+# and needs a project access token with write_repository, in the masked
+# variable DEPLOY_TOKEN.
+#
+# Uninstalling and restarting are rare enough to run by hand, as muster's
+# commands print them: muster uninstall --env qa --stack hello --yes.
 
 spec:
   inputs:
     action:
-      description: Deploy, uninstall (protected releases, like databases, are always kept), restart, promote each environment's versions from the one before and deploy them, or roll an app back to an older version in one environment (app, version and to)
-      options: [deploy, uninstall, restart, promote, rollback]
+      description: Deploy what the repository records, promote each environment's versions from the one before and deploy them, or roll an app back to an older version (app, version and env)
+      options: [deploy, promote, rollback]
       default: deploy
-    deploy:
-      description: A job per stack, or per app in each stack (always when an app is named)
-      options: [stack, app]
-      default: stack
-    stack:
-      description: "One stack, through every environment that hosts it; empty for every stack"
-      default: ""
     app:
-      description: "One app, through every environment that deploys it; empty for every app"
+      description: "With rollback: the app to roll back"
       default: ""
     version:
-      description: "With an app: a tag[@digest] to deploy in dev instead of the repository's version, for testing, not committed; with rollback, the older version to go back to"
-      default: ""
-    to:
-      description: "Only this environment and the ones before it on its chain, e.g. qa for dev and qa; empty for every environment. With rollback, the environment to roll back"
+      description: "With rollback: the older version to go back to"
       default: ""
     env:
-      description: "Only this environment, e.g. prod for a release train that promotes into prod alone; empty for every environment"
+      description: "Only this environment, e.g. prod; empty for every one. A rollback needs one"
       default: ""
 ---
 
@@ -92,162 +64,74 @@ default:
   image: registry.example.com/platform/muster:1
 
 variables:
-  # Environments this pipeline never deploys to, space-separated, e.g. a
-  # "local" environment on a laptop. hello deploys to all of dev, qa and prod.
-  SKIP_ENVIRONMENTS: ""
+  # From the inputs. An app's pipeline sets them as trigger variables
+  # instead, which take precedence.
+  ACTION: $[[ inputs.action ]]
+  APP: $[[ inputs.app ]]
+  TAG: $[[ inputs.version ]]
+  ONLY: $[[ inputs.env ]]
   # The age key helm-secrets decrypts the secrets files with (see above).
-  # Child pipelines inherit it.
   SOPS_AGE_KEY_FILE: $CI_PROJECT_DIR/sops-demo.agekey
-  # A manual environment (prod) whose jobs a schedule starts without a person:
-  # set it on the release train's schedule only (below). Any other pipeline
-  # ignores it, so prod's jobs there still wait for a person.
-  APPROVE_ENVIRONMENT: ""
 
-stages: [check, deploy]
+stages: [check, dev, qa, prod]
 
-# Every merge request and main: the whole repository is valid. A merge
-# request's matrix (below) then prints every deploy.
+# Every merge request and main: the whole repository is valid. A merge request
+# also prints every deploy, production too, so a review sees what the change
+# does where.
 check:
   stage: check
   script:
     - muster validate
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = merge_request_event ]; then
+        for env in $(muster list environments --ephemeral=false --names); do
+          muster deploy --env "$env" --all-stacks
+        done
+      fi
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# The matrix, as a child pipeline that muster ci gitlab writes: a
-# job per stack (or app in a stack), each deploy after the same one's in the
-# environment before
-# (muster ci gitlab --help).
-#   merge request  every stack in every environment, printed only
-#                (no --yes): each job shows the helm calls a deploy would
-#                make, so a review sees what the change does where
-#   main         every stack in every environment; jobs start themselves
-#                except in manual environments (--auto)
-#   trigger      ship APP: set TAG (and CHART) in dev, deploy, commit; then
-#                promote it to qa, deploy, commit; prod waits for a person.
-#                A failed deploy commits nothing and stops what comes after.
-#                TO stops it at an environment (TO=dev: dev only).
-#                ACTION=rollback: APP back to TAG in TO alone (versions
-#                set --confirm TO). A later promote into TO copies what the
-#                environment before runs, so roll that one back too, or
-#                ship a fix.
-#   schedule     promote along the chain, starting itself where it may
-#   release train  a schedule that promotes one environment from the one
-#                before, e.g. prod from qa on the hour. Set it up in Build >
-#                Pipeline schedules > New schedule:
-#                  interval      0 * * * *            (on the hour)
-#                  branch        main
-#                  inputs        action: promote, env: prod
-#                  variable      APPROVE_ENVIRONMENT = prod
-#                Each run is one job, prod's: muster versions promote
-#                --exit-unchanged first, so with nothing new in qa it ends
-#                there, passing, with no helm call and nothing committed;
-#                when something new passed qa, it deploys it and commits it.
-#                APPROVE_ENVIRONMENT=prod lets that job start itself
-#                (--approve prod): leave it out and each run's job waits for
-#                a person, like any prod job. Protect main, since a schedule
-#                runs as its owner.
-#   Run pipeline the inputs' choice, every job manual:
-#     stack              a job per stack each environment hosts
-#     app                a job per app in each of those stacks
-#     stack named        a job per environment that hosts the stack (per
-#                        app in it with app)
-#     app named          a job per stack that has the app, in each
-#                        environment; with a stack named too, that stack's
-#     app and version    a job in dev, setting the version first (not
-#                        committed)
-#     promote            a job per stack each environment with a from
-#                        (muster.yaml) hosts: promote, deploy, commit
-#     rollback           a job in to: the app back to version; deploy,
-#                        commit. Starting the job confirms it
-#   API          the inputs, as Run pipeline, with jobs that start themselves
-#                except in manual environments
-# Off the default branch only the non-production environments
-# (--production=false), and never SKIP_ENVIRONMENTS. Every job has a timeout
-# from the helm timeouts it runs.
-plan:
-  stage: check
-  variables:
-    ACTION: $[[ inputs.action ]]
-    DEPLOY: $[[ inputs.deploy ]]
-    STACK_INPUT: $[[ inputs.stack ]]
-    APP_INPUT: $[[ inputs.app ]]
-    VERSION: $[[ inputs.version ]]
-    TO_INPUT: $[[ inputs.to ]]
-    ENV_INPUT: $[[ inputs.env ]]
+# A job per environment. A resource_group queues two pipelines' jobs in the
+# same environment; a failed job stops the ones after it.
+.deploy:
   script:
-    - |
-      case "$CI_PIPELINE_SOURCE" in
-        merge_request_event)
-          set -- --auto ;; # no --yes: the jobs only print their calls
-        trigger)
-          set -- --yes --app "$APP" --auto --commit ci/versions.sh
-          if [ "${ACTION:-}" = rollback ]; then set -- "$@" --action rollback; fi
-          if [ -n "${STACK:-}" ]; then set -- "$@" --stack "$STACK"; fi
-          if [ -n "${TAG:-}" ]; then set -- "$@" --tag "$TAG${DIGEST:+@$DIGEST}"; fi
-          if [ -n "${CHART:-}" ]; then set -- "$@" --chart "$CHART"; fi
-          if [ -n "${TO:-}" ]; then set -- "$@" --to "$TO"; fi
-          ;;
-        *)
-          set -- --yes --action "$ACTION"
-          if [ -n "$STACK_INPUT" ]; then set -- "$@" --stack "$STACK_INPUT"; fi
-          if [ -n "$APP_INPUT" ]; then set -- "$@" --app "$APP_INPUT"; fi
-          if [ -z "$APP_INPUT" ]; then set -- "$@" --by "$DEPLOY"; fi # an app named is per app
-          if [ -n "$VERSION" ]; then set -- "$@" --tag "$VERSION"; fi
-          if [ "$ACTION" = promote ] || [ "$ACTION" = rollback ]; then set -- "$@" --commit ci/versions.sh; fi
-          if [ -n "$TO_INPUT" ]; then set -- "$@" --to "$TO_INPUT"; fi
-          if [ -n "$ENV_INPUT" ]; then set -- "$@" --env "$ENV_INPUT"; fi
-          if [ "$CI_PIPELINE_SOURCE" != web ]; then set -- "$@" --auto; fi
-          # Only a schedule starts a manual environment's jobs by itself,
-          # and only the one it names.
-          if [ "$CI_PIPELINE_SOURCE" = schedule ] && [ -n "$APPROVE_ENVIRONMENT" ]; then
-            set -- "$@" --approve "$APPROVE_ENVIRONMENT"
-          fi ;;
-      esac
-      # Printing changes nothing, so a merge request shows production too.
-      if [ "$CI_PIPELINE_SOURCE" != merge_request_event ] && [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
-        set -- "$@" --production=false
-      fi
-      for env in $SKIP_ENVIRONMENTS; do set -- "$@" --skip "$env"; done
-      code=0
-      muster ci gitlab "$@" --image "$CI_JOB_IMAGE" > matrix.yml || code=$?
-      # 3: the inputs are valid, but nothing they select applies (a promote
-      # into dev, which takes its versions from no environment): a child of
-      # one job that says so, since GitLab can't trigger an empty one.
-      if [ "$code" = 3 ]; then
-        printf 'nothing to do:\n  image: %s\n  script: ["echo nothing to do; the plan job says why"]\n' "$CI_JOB_IMAGE" > matrix.yml
-      elif [ "$code" != 0 ]; then
-        exit "$code"
-      fi
-    - cat matrix.yml
-  artifacts:
-    paths: [matrix.yml]
-  rules: &matrix
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "schedule"
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    # From an app's pipeline, TAG is the app's image (the one named app when it
-    # has several; set the others by name with muster versions set
-    # web.sidecar=…), DIGEST optional and passed on unchecked, CHART the
-    # version of an app's chart in a registry (oci://… or https://… in its
-    # app.yaml), STACK optional: ship it in that stack alone (otherwise in each
-    # stack that has it, a job each):
-    #   curl -X POST -F token=$TRIGGER_TOKEN -F ref=main \
-    #     -F "variables[APP]=payments" -F "variables[TAG]=1.4.2" -F "variables[DIGEST]=sha256:…" \
-    #     -F "variables[CHART]=1.4.2" -F "variables[TO]=qa" \
-    #     https://gitlab.example.com/api/v4/projects/<id>/trigger/pipeline
-    # Rolling back takes ACTION=rollback, TAG the older version and TO the
-    # environment:
-    #     -F "variables[ACTION]=rollback" -F "variables[APP]=payments" \
-    #     -F "variables[TAG]=1.4.1" -F "variables[TO]=prod"
-    - if: $CI_PIPELINE_SOURCE == "trigger" && $APP && ($TAG || $CHART)
+    - ci/deploy.sh "$CI_ENVIRONMENT_NAME"
+  resource_group: $CI_ENVIRONMENT_NAME
+  timeout: 30m
 
-matrix:
-  stage: deploy
-  needs: [plan]
-  trigger:
-    include:
-      - artifact: matrix.yml
-        job: plan
-  rules: *matrix
+# From an app's pipeline: APP, TAG and ACTION=ship ship the image through the
+# chain (set in dev, promoted to qa and prod, each committed once deployed);
+# prod waits for a person. TAG may carry a digest: 1.4.2@sha256:…
+#   curl -X POST -F token=$TRIGGER_TOKEN -F ref=main \
+#     -F "variables[ACTION]=ship" -F "variables[APP]=web" -F "variables[TAG]=1.4.2" \
+#     https://gitlab.example.com/api/v4/projects/<id>/trigger/pipeline
+dev:
+  extends: .deploy
+  stage: dev
+  environment: { name: dev, deployment_tier: development }
+  rules: &deploys
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
+      when: never
+    - when: on_success
+
+qa:
+  extends: .deploy
+  stage: qa
+  environment: { name: qa, deployment_tier: testing }
+  needs: [dev]
+  rules: *deploys
+
+# Off main, never; from a schedule, by itself; otherwise a person starts it.
+prod:
+  extends: .deploy
+  stage: prod
+  environment: { name: prod, deployment_tier: production }
+  needs: [qa]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: manual

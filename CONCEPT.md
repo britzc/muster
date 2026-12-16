@@ -28,7 +28,7 @@ Muster uses **composition instead of repetition**: each concern is defined once 
 | Concept | What it defines |
 |---|---|
 | **Application** | One component of a system: its Helm chart in `charts/<app>/`, app-level values (a plain values file), what the app *requires* (e.g. `db: { type: sql }`) and what it *provides* to other apps (e.g. `sanctions-api`). Some apps have no chart of their own: a service on EC2, or a database slot that each environment fills (section 4). |
-| **Stack** | The apps that make up a system, listed as **members** in deploy order. An app can belong to several stacks. The stack file is the only place membership is recorded. |
+| **Stack** | The apps that make up a system, listed as **members**; each deploys after the members it requires. An app can belong to several stacks. The stack file is the only place membership is recorded. |
 | **Environment** | Where to deploy: kube context, namespace, whether a GitOps controller owns its releases (`gitops: true`) and the values every release there gets, such as the ingress class, storage class and identity (e.g. IRSA on EKS). How each stack looks in it (member modes, values) lives in the stack's folder. An environment in an *ephemeral* tier has an instance per branch, each in the namespaces the caller names (`--namespace`) and torn down whole when the branch goes; its files are an ordinary environment's, without a namespace, and each instance comes into being with its first deploy ([README](README.md#branch-environments)). |
 | **Provider** | A way of meeting a requirement type, such as `postgres` (a chart in `charts/`) or `mssql` (an external server). It declares the *outputs* it delivers (host, port, secret name, driver). Each app that requires it says where those outputs go in its own chart's values, and Muster adds them to that app's values. |
 
@@ -38,11 +38,11 @@ The application definition never changes between environments. Only the member m
 
 ```
 environment  →  one cluster (an AWS account and region) and its shared settings
-  stack      →  usually one namespace; apps deployed together, in order
+  stack      →  usually one namespace; apps deployed together, each after what it requires
     app      →  one Helm release (its chart's workloads and pods), or an external or mock stand-in
 ```
 
-- **An environment is one deploy target**, not a group of them: its file names one kube context, so one cluster, in one AWS account and region. Several production accounts are several environments in one production tier (`muster.yaml`), e.g. `prod-eu` (account A, eu-west-1) and `prod-us` (account B, us-east-1). `muster list environments --production` lists them together, and a generated pipeline puts them in one stage. The environment's `values` are what every release in that cluster shares: ingress class, storage class, identity (IRSA), image registry.
+- **An environment is one deploy target**, not a group of them: its file names one kube context, so one cluster, in one AWS account and region. Several production accounts are several environments in one production tier (`muster.yaml`), e.g. `prod-eu` (account A, eu-west-1) and `prod-us` (account B, us-east-1). `muster list environments --production` lists them together. The environment's `values` are what every release in that cluster shares: ingress class, storage class, identity (IRSA), image registry.
 - **A stack usually gets its own namespace.** The environment decides: `namespace: "{stack}-{env}"` or `"{stack}"` gives each stack one, and a fixed name (`namespace: platform`) puts several stacks in one namespace, where release names (`<stack>-<app>`) keep them apart. The stack sets the deploy order, and `stacks/<stack>/<env>.yaml` holds everything about it in one environment.
 - **An app is a Helm release, not a pod.** Its chart can run several Deployments, StatefulSets, Jobs and Services, each with as many pods as its replicas. One app in two stacks is two releases (`hello-api`, `greeter-api`). A member can also run nothing in Kubernetes: an `external` one (RDS, a service on EC2) only provides outputs, and a `mock` one runs a stand-in chart.
 
@@ -123,7 +123,7 @@ values:
 - **A fact about an environment is written once, in the environment.** A connection string or host that several apps need is a setting (`settings` in `environments/<env>.yaml`), which every release gets as `global.muster.settings.<name>` (`globals` in `muster.yaml` renames the block); each chart keeps its own keys as its interface and falls back to the setting in its helpers, so it stays an ordinary chart that works without Muster. Values stay plain Helm: Muster fills nothing in, so a chart you don't change gets the value at its own key, in the stack's file.
 - **One document per release, merged with Helm's own rules**, so there's nothing new to learn. Muster merges the layers from general to specific (app, environment, stack in the environment, then wiring outputs and image versions; [SCHEMA.md §11](SCHEMA.md#layer-order)) the way Helm merges several `-f` files, and prints the result with a comment on every key naming its source. Helm reads it on stdin and applies the chart's defaults itself. Muster adds no merge rules or templating; its one substitution is a setting reference, filled in after the merge.
 - **Values are plain Helm YAML.** An app's `values.yaml` is an ordinary values file. In the stack files, each app's values sit under `values.<app>`, so one file covers the whole stack in an environment. The block is what Helm would take: no Muster keys, no includes, no substitution. Muster merges blocks in layer order and adds `global.muster`, with the settings under it; it changes nothing else.
-- **SOPS files are passed through, never opened.** `stacks/<stack>/<env>.<app>.secrets.yaml` goes into the order as `secrets://…` for the helm-secrets plugin, which decrypts it at deploy time. There is one per app, so a release never receives another app's secrets. Secret references (`existingSecret`, External Secrets) are still preferred.
+- **SOPS files are passed through, never decrypted.** `stacks/<stack>/<env>.secrets.yaml`, the stack's for every release in the environment, then `stacks/<stack>/<env>.<app>.secrets.yaml`, the app's, go into the order as `secrets://…` for the helm-secrets plugin, which decrypts them at deploy time. Only what several releases read goes in the stack's file; the rest is per app, so a release never receives another app's own secrets. Secret references (`existingSecret`, External Secrets) are still preferred.
 - **A mock member uses its own chart,** so the app's values file doesn't apply to it. Its values are the environment's and `values.<app>` in the stack's environment file, which always goes to whatever chart the member runs.
 - **Generated values stay visible.** Outputs of members and providers (database host, secret name) appear in the printed values like any other key, marked `# wiring: …` with the member they came from. Image versions are marked with the versions file and entry they came from.
 - Image versions are **deploy inputs**, not part of environment configuration. They live in a versions file per stack and environment (section 8).
@@ -246,13 +246,13 @@ Every command selects from it the same way: a whole stack, or one app into one o
 - If an app isn't in a named stack, or a named stack isn't hosted by the environment, Muster says so, lists the valid options, and stops. It never silently skips.
 - Selecting an app produces **only that app**; the members it requires are assumed present. To bring up everything, select the whole stack.
 
-**Ordering.** The stack and the charts decide the order; Muster doesn't infer it.
+**Ordering.** Requirements decide the order, then the member list; inside a chart, Helm orders its subcharts.
 
-- **Whole stack:** members are deployed in the order the stack lists them. Inside a chart, Helm orders its subcharts. `validate` warns when a member is listed before a member it requires.
+- **Whole stack:** each member deploys as soon as the members it requires (`requires`) have, so members that need nothing of each other deploy at once: with c and d requiring a, and e requiring a and b, a and b start together, c and d once a is done, e once a and b are. `uninstall` and `rollback` go the other way. `validate` warns when a member is listed before a member it requires (M005), and of a loop of requirements (M007), which member order breaks.
 - **An app into several stacks:** the cells are independent, so they're marked as able to run in parallel.
-- **Environments:** each environment comes after the one it promotes from (its `from` in `muster.yaml`): dev, then qa, then prod. A generated pipeline's deploy job waits for the same stack's job in the environment before, so a stack only reaches prod once it deployed in qa. Otherwise environments go tier by tier, in the order `muster.yaml` lists the tiers; a generated pipeline has a stage per tier.
-- **External members** get no `helm` call, only a `skip` with the reason, but keep their place in the order.
-- `deploy --yes` stops at the first failing call. Parallelism, retries and reporting which cells succeeded belong to the pipeline.
+- **Environments:** each environment comes after the one it promotes from (its `from` in `muster.yaml`): dev, then qa, then prod. A pipeline's job for an environment waits for the one before, so a stack only reaches prod once it deployed in qa. Otherwise environments go tier by tier, in the order `muster.yaml` lists the tiers.
+- **External members** get no `helm` call, only a `skip` with the reason; a member that requires one doesn't wait for it.
+- `deploy --yes` starts nothing more after a call fails, lets what is running finish, and says what never started. Retries belong to whoever runs it.
 
 **Output.** Everything goes to stdout, and the caller saves what it needs (in a pipeline, usually a temp folder). `muster releases --json` is data only and never contains a command.
 

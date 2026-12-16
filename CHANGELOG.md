@@ -2,6 +2,24 @@
 
 What changed in each release of Muster, newest first. What Muster does today is in [README.md](README.md), [CI.md](CI.md) and [CLI.md](CLI.md).
 
+## v0.25.0 (2026-12-16)
+
+**Breaking**
+
+- **`muster-ci` and `muster ci` are gone: Muster makes no pipelines.** Muster's job is the Helm side, composing values and running helm and kubectl safely; a pipeline is a few shell lines that run its commands, written in the CI system's own terms. `muster ci` now exits 2 and points to [CI.md](CI.md), which has the commands a job runs, a release train and a branch's instance as plain GitLab jobs. A pipeline that ran `muster ci gitlab` runs those commands itself: copy the example's jobs.
+- **One binary.** A release has `muster-<os>-<arch>` and `SHA256SUMS`, with no `muster-ci-*` and no `muster-bundle-*`; the CI image holds `muster` alone.
+- **`muster version` reports the release only:** `muster v1.2.0`, and `{"version": …}` with `--json`. The JSON contract was muster-ci's, and went with it.
+
+**Changed**
+
+- **The hello example's pipeline is written by hand** ([examples/hello/.gitlab-ci.yml](examples/hello/.gitlab-ci.yml)): a `check` job and a job per environment, dev, qa and prod, each running [`ci/deploy.sh <env>`](examples/hello/ci/deploy.sh). The script deploys every stack the environment hosts, or with `ACTION` ships an app's build, promotes (deploying only what changed) or rolls an app back, committing through `ci/versions.sh` once the deploy passed. Run pipeline offers deploy, promote and rollback; uninstall and restart are run by hand. The end-to-end test runs the script environment by environment on minikube.
+
+**Added**
+
+- **Releases that need nothing of each other deploy at once.** `deploy --yes` starts each release as soon as the members it requires (`requires`) have deployed, instead of one after another in member order: with c and d requiring a, and e requiring a and b, a and b start together, c and d once a is done, and e once a and b are. `uninstall` and `rollback` go the other way, each release once what requires it is gone, and `restart` goes as `deploy`. Printed calls say what they wait for (`# after shop-db, shop-cache`), `--json` gives it as `needs`, and each line helm prints starts with its release. After a failure nothing more starts; what is running finishes, and Muster says what never started. Stacks still run one after another. Members that must go in order without requiring each other need a requirement now: member order only decides between releases that don't depend on each other. Muster warns of members that require each other in a loop (M007), and deploys those in member order.
+- **A stack's secrets file for an environment, `stacks/<stack>/<env>.secrets.yaml`,** for secrets several charts read as Helm values, not only as a reference to a Kubernetes Secret. Every release Muster deploys in the stack and environment gets it, mocks and an ephemeral environment's instances too, as `-f secrets://…` after the values and before the app's own secrets file, whose value wins for a key both set. Muster warns of such a key (S010), read without decrypting since SOPS leaves keys readable. `validate` checks the file as it checks an app's: named for an environment the stack runs in, a map of Helm values, with SOPS metadata (S005, S006). `values --explain` lists each secrets file's keys in the order Helm gets them, and the file a key overrides. The hello example's stack has one per environment, with a session secret web's chart reads.
+- **`validate --decrypt`** also decrypts every secrets file with `helm secrets decrypt`, as a deploy would, and checks it gives a map of Helm values (S009). It needs the keys, so it is for a pipeline that has them; without it, Muster still never decrypts.
+
 ## v0.24.0 (2026-12-10)
 
 **Breaking**

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Keeps the versions files in step with the default branch, for the jobs that
-# muster ci gitlab --commit ci/versions.sh writes. Muster never runs
-# git; this script is the pipeline's.
+# Keeps the versions files in step with the default branch, for the jobs of
+# ci/deploy.sh that change versions. Muster never runs git; this script is the
+# pipeline's.
 #
 #   ci/versions.sh pull            start from the latest default branch: an
 #                                  earlier job (dev's, say) may have pushed

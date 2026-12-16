@@ -4,28 +4,21 @@ Muster is a CLI from Creedworks that keeps continuous delivery for many applicat
 
 **Muster prints, and acts only when told to.** Every command prints what Muster knows or generates. `muster deploy`, `uninstall`, `restart` and `rollback` print the `helm` or `kubectl` calls they would make, and run them only with `--yes`, so the rules for running them live in Muster instead of in every pipeline. Muster talks to no cluster itself (helm and kubectl do, through the kube context each environment names), reads no environment variables, and writes no file except a stack's image versions file, and that only with `--write`.
 
-**Day to day: [GUIDE.md](GUIDE.md)**, one page of tasks and the commands for them. **Pipelines: [CI.md](CI.md)**, `muster ci gitlab` and the example's GitLab pipeline. **Every command and flag: [CLI.md](CLI.md)**, generated from the binaries. **What changed: [CHANGELOG.md](CHANGELOG.md).**
+**Day to day: [GUIDE.md](GUIDE.md)**, one page of tasks and the commands for them. **Pipelines: [CI.md](CI.md)**, running Muster's commands in a pipeline, and the example's GitLab pipeline. **Every command and flag: [CLI.md](CLI.md)**, generated from the binary. **What changed: [CHANGELOG.md](CHANGELOG.md).**
 
 Background: [CONCEPT.md](CONCEPT.md) (the why, and [how environments, stacks and apps map onto clusters, namespaces and releases](CONCEPT.md#how-they-map-onto-kubernetes-and-aws)) and [SCHEMA.md](SCHEMA.md) (the file format and rules).
 
 ## Install
 
-Download the bundle for your platform from the [releases](https://github.com/britzc/muster/releases): `muster-bundle-<os>-<arch>.tar.gz` holds `muster` and `muster-ci`, from one release, so they always match. Unpack both into a folder on your `PATH`, for example on Linux:
+Download the binary for your platform from the [releases](https://github.com/britzc/muster/releases) into a folder on your `PATH`, for example on Linux:
 
 ```bash
-curl -fsSLO https://github.com/britzc/muster/releases/latest/download/muster-bundle-linux-amd64.tar.gz
-curl -fsSL https://github.com/britzc/muster/releases/latest/download/SHA256SUMS | grep ' muster-bundle-linux-amd64.tar.gz$' | sha256sum -c -
-sudo tar -xzf muster-bundle-linux-amd64.tar.gz -C /usr/local/bin muster muster-ci
+curl -fsSLO https://github.com/britzc/muster/releases/latest/download/muster-linux-amd64
+curl -fsSL https://github.com/britzc/muster/releases/latest/download/SHA256SUMS | grep ' muster-linux-amd64$' | sha256sum -c -
+sudo install -m 0755 muster-linux-amd64 /usr/local/bin/muster
 ```
 
-Each binary is also there by itself (`muster-<os>-<arch>`, `muster-ci-<os>-<arch>`), with its checksum in `SHA256SUMS`.
-
-Two binaries:
-
-- **`muster`** reads the repository, composes the values and makes every `helm` and `kubectl` call. Deploying needs `helm` on the `PATH`; the kube context in each environment file decides which cluster a call reaches.
-- **`muster-ci`** generates the pipelines a CI system runs Muster in, run as `muster ci gitlab` (`muster ci` runs `muster-ci` beside `muster` or on the `PATH`, and other CI systems can follow as `muster ci <system>`). It knows the repository only through `muster`: `muster list … --json`, `releases --json`, `versions`, and the calls `deploy`, `uninstall`, `restart` and `rollback --json` give. So it makes no call of its own, and every rule Muster applies holds in a pipeline too. Leave it out where no pipeline is generated.
-
-`muster help` and `muster <command> --help` describe every command and flag; `muster ci help` the pipelines'.
+`muster` reads the repository, composes the values and makes every `helm` and `kubectl` call. Deploying needs `helm` on the `PATH`; the kube context in each environment file decides which cluster a call reaches. `muster help` and `muster <command> --help` describe every command and flag.
 
 ## Getting started: the hello example
 
@@ -40,6 +33,7 @@ apps/mongodb/app.yaml           its image
 stacks/hello/stack.yaml         members, in deploy order: mongodb, web, then nginx
 stacks/hello/<env>.yaml         each app's values in dev, qa and prod; mongodb disabled
 stacks/hello/<env>.versions.yaml   the image versions of every app in each environment
+stacks/hello/<env>.secrets.yaml       a session secret every release in the environment gets, SOPS-encrypted
 stacks/hello/<env>.web.secrets.yaml   web's API key in each environment, SOPS-encrypted
 .sops.yaml, sops-demo.agekey    which key encrypts them, and that key (a demo key: never commit a real one)
 environments/<env>.yaml         kube context, namespace, values for every release there
@@ -60,10 +54,10 @@ qa           testing      minikube  no        -
 prod         production   minikube  no        -
 
 $ muster releases --env dev --stack hello
-STACK  ORDER  APP      RELEASE        MODE  CHART           NAMESPACE  CONTEXT   PROTECTED  SECRETS                            DISABLED  REASON
-hello  1      mongodb  hello-mongodb  helm  charts/mongodb  hello-dev  minikube  no         -                                  yes       mongodb is disabled in dev: Not used yet; web gets a database in 1.2.0 (HELLO-12)
-hello  2      web      hello-web      helm  charts/web      hello-dev  minikube  no         stacks/hello/dev.web.secrets.yaml  no        -
-hello  3      nginx    hello-nginx    helm  charts/nginx    hello-dev  minikube  no         -                                  no        -
+STACK  ORDER  APP      RELEASE        MODE  CHART           NAMESPACE  CONTEXT   PROTECTED  SECRETS                                                          DISABLED  REASON
+hello  1      mongodb  hello-mongodb  helm  charts/mongodb  hello-dev  minikube  no         stacks/hello/dev.secrets.yaml                                    yes       mongodb is disabled in dev: Not used yet; web gets a database in 1.2.0 (HELLO-12)
+hello  2      web      hello-web      helm  charts/web      hello-dev  minikube  no         stacks/hello/dev.secrets.yaml,stacks/hello/dev.web.secrets.yaml  no        -
+hello  3      nginx    hello-nginx    helm  charts/nginx    hello-dev  minikube  no         stacks/hello/dev.secrets.yaml                                    no        -
 ```
 
 **Every image's version is captured per environment**, in `stacks/hello/<env>.versions.yaml`, mongodb's too. web's pod also runs an init container and a sidecar, each with its own version:
@@ -83,6 +77,7 @@ hello  nginx    app      1.27.4-alpine  stacks/hello/dev.versions.yaml  no      
 ```console
 $ muster values --app web --env qa --stack hello
 # muster: values for hello-web [helm] charts/web
+# muster: then -f secrets://stacks/hello/qa.secrets.yaml
 # muster: then -f secrets://stacks/hello/qa.web.secrets.yaml
 message: hello world from qa # stacks/hello/qa.yaml › values.web
 global: # environments/qa.yaml › values
@@ -120,14 +115,15 @@ $ diff <(muster values --app web --env qa --stack hello) <(muster values --app w
 > replicaCount: 2 # stacks/hello/prod.yaml › values.web
 ```
 
-**See the helm calls a deploy or teardown would make**, in order (uninstall runs in reverse). Without `--yes`, nothing runs. The disabled mongodb keeps its place with the reason:
+**See the helm calls a deploy or teardown would make**, in the order they may run. A release waits only for the members it requires (`requires`): nginx requires web, so its call says `# after hello-web`, and a call with no such line starts at once. Without `--yes`, nothing runs. The disabled mongodb keeps its place with the reason:
 
 ```console
 $ muster deploy --env qa --stack hello
 muster: printing only; add --yes to run
 # skip hello-mongodb: mongodb is disabled in qa: Not used yet; web gets a database in 1.2.0 (HELLO-12)
-helm upgrade --install hello-web charts/web --kube-context minikube --namespace hello-qa --wait --timeout 3m --create-namespace -f - -f secrets://stacks/hello/qa.web.secrets.yaml
-helm upgrade --install hello-nginx charts/nginx --kube-context minikube --namespace hello-qa --wait --timeout 3m --create-namespace -f -
+helm upgrade --install hello-web charts/web --kube-context minikube --namespace hello-qa --wait --timeout 3m --create-namespace -f - -f secrets://stacks/hello/qa.secrets.yaml -f secrets://stacks/hello/qa.web.secrets.yaml
+# after hello-web
+helm upgrade --install hello-nginx charts/nginx --kube-context minikube --namespace hello-qa --wait --timeout 3m --create-namespace -f - -f secrets://stacks/hello/qa.secrets.yaml
 ```
 
 **Deploy every environment.** All three point at the `minikube` context, in separate namespaces; build the web images into minikube first. web's API key comes from a [SOPS](#secrets-sops) file, so deploying needs `sops`, the helm-secrets plugin and the example's demo key. With `--yes`, Muster runs each call, passing the release's values to helm on stdin and the secrets file as `-f secrets://…`:
@@ -199,7 +195,7 @@ for env in $(muster list environments --stack hello --names); do
 done
 ```
 
-A stack deploys in an environment only after it deployed in the environment before; within one environment, deploy one stack at a time (a stack's members already go in order). Stacks don't wait for each other. [`muster ci gitlab`](CI.md) turns a matrix into a GitLab child pipeline, a stage per tier and a job per cell, each deploy job waiting for the same cell in the environment before. [MATRIX.md](MATRIX.md) explains the continuous delivery principles behind matrix deployments.
+A stack deploys in an environment only after it deployed in the environment before; within one environment, deploy one stack at a time (a stack's members already go in the order their requirements set). Stacks don't wait for each other. A pipeline does the same with a job per environment, each after the one before ([CI.md](CI.md)). [MATRIX.md](MATRIX.md) explains the continuous delivery principles behind matrix deployments.
 
 ## Disabling an environment, a stack or an app
 
@@ -248,7 +244,7 @@ helm:
   createNamespace: true                   # each instance's deploy creates its namespace
 ```
 
-`stacks/<stack>/temp.yaml` says how each stack runs in it (here Postgres and Redis in the instance's namespace, where prod has RDS and ElastiCache), and `temp.externals.yaml` and `temp.<app>.secrets.yaml` work as anywhere else. Nothing is provisioned up front: an instance comes into being with its first deploy and goes with its teardown.
+`stacks/<stack>/temp.yaml` says how each stack runs in it (here Postgres and Redis in the instance's namespace, where prod has RDS and ElastiCache), and `temp.externals.yaml`, `temp.secrets.yaml` and `temp.<app>.secrets.yaml` work as anywhere else: every instance gets them. Nothing is provisioned up front: an instance comes into being with its first deploy and goes with its teardown.
 
 **2. Its versions come from its versions file, and a deploy can override them.**
 
@@ -267,12 +263,16 @@ $ muster deploy --env temp --stack shop --namespace shop-mr-7 --version api=abc-
 muster: printing only; add --yes to run
 helm upgrade --install shop-db charts/postgres --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
 helm upgrade --install shop-cache charts/redis --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
+# after shop-db, shop-cache
 helm upgrade --install shop-api charts/api --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --create-namespace -f -
 $ muster uninstall --env temp --stack shop --namespace shop-mr-7
 muster: printing only; add --yes to run
 helm uninstall shop-api --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+# after shop-api
 helm uninstall shop-cache --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+# after shop-api
 helm uninstall shop-db --kube-context minikube --namespace shop-mr-7 --wait --timeout 3m --ignore-not-found
+# after shop-api, shop-cache, shop-db
 kubectl delete namespace shop-mr-7 --context minikube --ignore-not-found --wait --timeout 3m
 ```
 
@@ -285,7 +285,7 @@ Since a teardown deletes the namespace, Muster refuses one of Kubernetes' own (`
 | | An environment that stays (dev, qa, prod) | An ephemeral environment (temp) |
 |---|---|---|
 | Its versions file | `versions set`, `promote` | `versions set` only |
-| A new build, in a pipeline | `ci gitlab --app api --tag 1.2.0 --commit …`: written to dev's file, committed, then promoted along the chain | `ci gitlab --stack shop --namespace shop-mr-7 --version api=abc-123`: given to that deploy only, never written |
+| A new build, in a pipeline | `versions set api=1.2.0 --env dev … --write`: written to dev's file, committed, then promoted along the chain | `deploy --stack shop --namespace shop-mr-7 --version api=abc-123`: given to that deploy only, never written |
 | `--version` on a deploy | refused | overrides the versions file for that run |
 
 **The rules,** which `muster validate` and every command check:
@@ -294,11 +294,11 @@ Since a teardown deletes the namespace, Muster refuses one of Kubernetes' own (`
 - An ephemeral environment's versions change only by `versions set`, and a deploy's `--version` (E003).
 - `--namespace` is required in an ephemeral environment by `releases`, `values`, `deploy`, `uninstall`, `restart` and `rollback`, and refused elsewhere. It names one `--stack`, is a namespace of at most 63 characters, and is none of Kubernetes' own and none where a stack runs in an environment that stays (E004).
 
-**In GitLab:** `muster ci gitlab --stack <stack> --namespace <namespace>` gives a branch's pipeline: a deploy job, and a stop job that GitLab runs when the branch is deleted ([CI.md](CI.md#a-branchs-instance)).
+**In GitLab:** a branch's pipeline has a deploy job, and a stop job that GitLab runs when the branch is deleted ([CI.md](CI.md#a-branchs-instance)).
 
 ## Pipelines
 
-`muster ci` generates the pipelines a CI system runs Muster in: [CI.md](CI.md) has `muster ci gitlab`, the pipelines it makes, and [the hello example's GitLab pipeline](CI.md#the-example-pipeline).
+Muster makes no pipelines: a pipeline runs Muster's commands, a few shell lines per job. [CI.md](CI.md) has the commands a job runs and [the hello example's GitLab pipeline](CI.md#the-example-pipeline), whose jobs run one script, `ci/deploy.sh`.
 
 ## Repository layout
 
@@ -333,7 +333,7 @@ Values are plain Helm: Muster fills nothing in, so what derives from a setting, 
 |---|---|---|
 | `charts/` | Which Helm charts exist? | The chart for every release: your apps' charts, mock charts, and charts that fill a slot (e.g. `postgresql`). Used unmodified, exactly as `helm` would; vendor dependencies with `helm dependency build`. A chart can also stay in a registry ([below](#charts-in-a-registry)) |
 | `apps/<app>/` | What is this app? | `values.yaml`: the app's values everywhere, the file the app team already has. `app.yaml` is not passed to Helm: it says what the app needs (a database) and provides, and which chart value holds its image tag |
-| `stacks/<stack>/` | Which apps make up this system, and how is it set up in each environment? | `stack.yaml` lists the members in deploy order, which is the order of the `helm` calls. `<env>.yaml` makes the environment host the stack, sets each member's mode (real chart, mock or external) and holds each app's values there. Beside it: the image versions, the outputs of members Helm doesn't deploy, and SOPS values for helm-secrets |
+| `stacks/<stack>/` | Which apps make up this system, and how is it set up in each environment? | `stack.yaml` lists the members; the `helm` calls follow what each requires, then that order. `<env>.yaml` makes the environment host the stack, sets each member's mode (real chart, mock or external) and holds each app's values there. Beside it: the image versions, the outputs of members Helm doesn't deploy, and SOPS values for helm-secrets |
 | `environments/` | Where does a deploy go? | The `--kube-context`, `--namespace` and Helm settings (`--wait`, `--timeout`, `--create-namespace`) of every call, and `values:` every release there gets. The context picks the cluster, region and account. `gitops: true` hands the releases to a GitOps controller: Muster then builds no helm or kubectl calls |
 
 Database slots that one environment fills with Postgres and another with MSSQL use providers: `providers/<provider>/provider.yaml` names the type it delivers, an optional chart and its outputs ([SCHEMA.md](SCHEMA.md) §6). Muster has none built in.
@@ -353,15 +353,14 @@ Each command's every flag, as `--help` prints it, is in [CLI.md](CLI.md).
 | `muster values --app <app> <selection>` | Prints the values one release gets: the file to pass to `helm -f` |
 | `muster values [--app <app>] <selection> --explain` | The same values over the chart's defaults, with a header per release, for review |
 | `muster compare --env <env> --with <env> --stack <stack> [--app <app>]` | Prints what each member has differently in two environments: how it runs (mode, chart, provider, disabled), then every value Helm would get that differs, one key per line; `--json` for scripts |
-| `muster deploy [--app <app>] <selection>` | Prints the `helm upgrade --install` calls, in deploy order; `--yes` runs them `--json` gives them as data instead (each call's `argv`, or the `skip` reason, and a deploy's `values`), as `uninstall`, `restart` and `rollback` do, for a tool that writes the calls into a job; it runs nothing |
-| `muster uninstall [--app <app>] <selection>` | Prints the `helm uninstall` calls, in reverse order; `--yes` runs them, `--confirm <env>` too for a production environment. A whole stack in an instance of an [ephemeral environment](#branch-environments) also loses its namespace |
-| `muster restart [--app <app>] <selection>` | Prints a `kubectl rollout restart` per release, in order, each followed by a `rollout status` that waits; `--yes` runs them |
-| `muster rollback [--app <app>] <selection>` | Prints the `helm rollback` calls, in reverse order, to each release's previous revision or `--to <revision>`; `--yes` runs them |
+| `muster deploy [--app <app>] <selection>` | Prints the `helm upgrade --install` calls, each after the members it requires (`# after …`); `--yes` runs them, those that need nothing of each other at once. `--json` gives them as data instead (each call's `argv`, or the `skip` reason, the releases it waits for in `needs`, and a deploy's `values`), as `uninstall`, `restart` and `rollback` do, for a tool that writes the calls into a job; it runs nothing |
+| `muster uninstall [--app <app>] <selection>` | Prints the `helm uninstall` calls, each before the members it requires; `--yes` runs them, `--confirm <env>` too for a production environment. A whole stack in an instance of an [ephemeral environment](#branch-environments) also loses its namespace |
+| `muster restart [--app <app>] <selection>` | Prints a `kubectl rollout restart` per release, in deploy's order, each followed by a `rollout status` that waits; `--yes` runs them |
+| `muster rollback [--app <app>] <selection>` | Prints the `helm rollback` calls, in uninstall's order, to each release's previous revision or `--to <revision>`; `--yes` runs them |
 | `muster versions [--app <app>] <selection>` | Prints each release's images, the version each gets and where it comes from; `--json` for scripts |
 | `muster versions set\|promote … --write` | Changes a stack's image versions in one environment (the only file Muster writes); `set --confirm <env>` sets one past the chain, such as a rollback |
-| `muster ci gitlab [--stack <stack> \| --app <app>]` | Runs `muster-ci`, which prints a GitLab child pipeline for a matrix: a stage per tier, a job per stack or per app in each stack ([CI.md](CI.md#gitlab-child-pipelines)); its jobs only print their calls unless `--yes` is given. It reads the repository through `muster`, so a name the repository doesn't have, or a version Muster would refuse, fails generating, not a job |
 
-Every command that selects releases takes the same form, `muster <command> --env <env> --stack <stack> [--app <app>]`, and only flags, in any order: Muster reads no environment variables, so a command line always means the same thing. The stack is always named, even when an environment hosts only one, so a command means the same thing after a stack is added. Each selection flag has a short form for typing: `-e`, `-s`, `-a`, `-n` for `--namespace`, and `-t` for `ci gitlab --tag`.
+Every command that selects releases takes the same form, `muster <command> --env <env> --stack <stack> [--app <app>]`, and only flags, in any order: Muster reads no environment variables, so a command line always means the same thing. The stack is always named, even when an environment hosts only one, so a command means the same thing after a stack is added. Each selection flag has a short form for typing: `-e`, `-s`, `-a` and `-n` for `--namespace`.
 
 | Selection | Selects |
 |---|---|
@@ -372,7 +371,7 @@ Every command that selects releases takes the same form, `muster <command> --env
 | `--namespace <namespace>` with any of these | The instance of an [ephemeral environment](#branch-environments): the namespace it runs in, with one `--stack`; required there, refused elsewhere |
 | `--version <app>[.<image>]=<tag>` with `deploy`, `values` or `releases` | Overrides the versions file of an [ephemeral environment](#branch-environments) for that run only, and is never written (repeatable); refused elsewhere |
 
-**Exit codes:** 0 when the command did what it says. 2 when the command line is wrong: an unknown command or flag, a missing, conflicting or malformed flag or argument, or a name the repository doesn't have where the command line uses it (an environment, stack or app that doesn't exist, a stack the environment doesn't host, an app not in the stack); fix the command. 1 when the command line is fine but the result isn't: the repository has a problem or refuses the change (validation errors, something disabled, a tag the environment doesn't take), or helm or kubectl failed; fix the repository or the cluster. 3 when there is nothing to do and that is not a mistake: from `versions promote --exit-unchanged`, when the environment already holds the versions of the one before, so nothing is written; and from `muster ci gitlab`, when the selection is valid but has no job (a promote where no environment it covers has a `from`, say), so it writes no pipeline and says why on stderr.
+**Exit codes:** 0 when the command did what it says. 2 when the command line is wrong: an unknown command or flag, a missing, conflicting or malformed flag or argument, or a name the repository doesn't have where the command line uses it (an environment, stack or app that doesn't exist, a stack the environment doesn't host, an app not in the stack); fix the command. 1 when the command line is fine but the result isn't: the repository has a problem or refuses the change (validation errors, something disabled, a tag the environment doesn't take), or helm or kubectl failed; fix the repository or the cluster. 3 when there is nothing to do and that is not a mistake: from `versions promote --exit-unchanged`, when the environment already holds the versions of the one before, so nothing is written.
 
 `--repo <dir>` points at the repository, or any folder inside it (default: the current folder). [Getting started](#getting-started-the-hello-example) shows most commands' output; the notes below cover what it doesn't.
 
@@ -459,8 +458,10 @@ helm uninstall customer-platform-payments --kube-context prod-eks --namespace cu
 
 The rules are applied once, in Muster:
 
-- Without `--yes`, nothing runs. With it, the calls run one after the other, from the repository root (chart paths are relative to it), and the first failure stops the rest.
-- `deploy` and `restart` run in member order, `uninstall` and `rollback` in reverse, across the stacks too.
+- Without `--yes`, nothing runs. With it, the calls run from the repository root (chart paths are relative to it). **Each release starts as soon as the members it requires have finished**, so releases that need nothing of each other run at once: in a stack of a, b, c, d and e where c and d require a and e requires a and b, a and b start together, c and d once a is done, and e once a and b are. Each line helm prints starts with its release (`shop-api | …`).
+- `uninstall` and `rollback` go the other way: a release once the members that require it are gone. Between releases that don't depend on each other, the printed order follows the member list (reversed for these two), so running the printed lines one by one is always safe. A required member that gets no call (external, disabled, or not selected with `--app`) isn't waited for; a release then waits for what that member needs. With several stacks, one stack runs after another (the reverse for `uninstall` and `rollback`).
+- After a call fails, nothing more starts: what is running finishes, and Muster says which releases never started. Run the command again once the cause is fixed: what succeeded is deployed again with no change.
+- Only `requires` orders releases. Two members that must go in order without one requiring the other, such as an app and a service it calls by a name it is given in its values, get a requirement, or deploy one at a time with `--app`.
 - External members, and every release in a `gitops: true` environment (owned by the GitOps controller), get no call: only a `# skip` line with the reason. So do [disabled](#disabling-an-environment-a-stack-or-an-app) ones, for every command.
 - A protected release never gets an `uninstall`, and there is no flag to change that. Remove a database by hand. The one exception is the teardown of an instance of an [ephemeral environment](#branch-environments), which deletes its namespace and everything in it.
 - An uninstall that would change an environment in a `production: true` tier also needs `--confirm <env>`.
@@ -487,7 +488,7 @@ muster: printing only; add --yes to run
 helm rollback hello-web 3 --kube-context minikube --namespace hello-prod --wait --timeout 3m
 ```
 
-A rollback changes the cluster only. The repository still records the newer version and values, so the next deploy brings them back. It's the quick fix, for a person at a terminal; a generated pipeline has no job for it. To keep it, roll the version back in the repository ([Rolling back](#rolling-back)):
+A rollback changes the cluster only. The repository still records the newer version and values, so the next deploy brings them back. It's the quick fix, for a person at a terminal. To keep it, roll the version back in the repository ([Rolling back](#rolling-back)):
 
 ```bash
 muster versions set web=1.0.0 --env dev --stack hello --write   # then promote it through qa to prod
@@ -546,7 +547,7 @@ muster deploy --app web --env prod --stack hello --yes
 
 - **`--confirm <env>` lets `set` skip the chain.** An environment with a `from` otherwise takes versions only by promote (V008); naming it with `--confirm` is the deliberate exception, and the commit records it. The tag is still checked against the environment's `versions.tags`.
 - **A later promote copies what the environment before runs.** If qa still runs the bad version, the next promote into prod brings it back, so roll qa back too, or ship a fix through the chain. prod's jobs are manual by default, so a person starts that promote.
-- **Pipelines and other systems** do the same through [`ci gitlab --yes --action rollback`](CI.md#the-example-pipeline): one job in the environment, which sets the version, deploys, and commits once the deploy passed.
+- **Pipelines and other systems** do the same: the [example pipeline](CI.md#the-example-pipeline)'s `rollback` action sets the version, deploys, and commits once the deploy passed.
 
 `muster rollback`, helm's previous revision, is the faster fix in the cluster only: the next deploy brings back what the file records ([below](#deploy-uninstall-restart-and-rollback)).
 
@@ -558,7 +559,7 @@ A migration, such as Liquibase or Flyway, runs inside the app's own chart as a H
 
 - **The database it migrates is wired.** The api requires `sql`, and the Job takes the host, user and secret from the same values as the app, so it migrates the Postgres chart in dev and qa, RDS in prod, and each branch's own database in its instance of temp.
 - **Its image is versioned with the app.** `images: { app: image.tag, migrator: migrations.image.tag }` in `app.yaml` puts the Liquibase image in the versions files, so `versions set api.migrator=…` changes it and `promote` moves it.
-- **A failed migration stops the deploy.** The hook fails, so `helm upgrade` fails and `muster deploy --yes` stops there: the app's pods are not changed, and a generated pipeline commits nothing and goes no further.
+- **A failed migration stops the deploy.** The hook fails, so `helm upgrade` fails and `muster deploy --yes` stops there: the app's pods are not changed, and a pipeline that commits only after a deploy passed commits nothing and goes no further.
 - **The database deploys first**, since the stack lists it before the api and each release waits for the one before.
 - **A rollback doesn't undo a migration.** `muster rollback` rolls back the release, not the schema: keep each change one the previous version of the app can run with (expand, then contract), or roll the schema back with the tool's own command.
 
@@ -595,9 +596,12 @@ $ muster versions promote --env qa --stack hello --write   # the image and the c
 
 ### Secrets (SOPS)
 
-Muster never decrypts secrets: `deploy` passes a release's SOPS file after its values as `-f secrets://…`, for the [helm-secrets](https://github.com/jkroepke/helm-secrets) plugin to decrypt with `sops`, and `validate` catches a plaintext one before it's committed ([SCHEMA.md §10](SCHEMA.md#stacksstackenvappsecretsyaml)).
+Muster never decrypts secrets to deploy: `deploy` passes a release's SOPS files after its values as `-f secrets://…`, for the [helm-secrets](https://github.com/jkroepke/helm-secrets) plugin to decrypt with `sops`, and `validate` catches a plaintext one before it's committed ([SCHEMA.md §10](SCHEMA.md#10-externals-and-secrets)). There are two kinds:
 
-In the hello example, each environment has its own API key for web:
+- **`stacks/<stack>/<env>.secrets.yaml`, the stack's:** every release of the stack in the environment gets it, for secrets several charts read as values. It goes first.
+- **`stacks/<stack>/<env>.<app>.secrets.yaml`, one app's:** only that app's release gets it, after the stack's, so its value wins for a key both set; `validate` and every command warn of such a key (S010).
+
+In the hello example, each environment has a session secret every release gets, and its own API key for web:
 
 ```console
 $ cat .sops.yaml
@@ -606,12 +610,19 @@ creation_rules:
     age: age1z86mtheqdjh93ny95r86yh3ndve6guhddf0pvtcwf9s5epp6j5gqzpsswq      # sops-demo.agekey: demo only
 
 $ muster deploy --app web --env prod --stack hello
-helm upgrade --install hello-web charts/web … -f - -f secrets://stacks/hello/prod.web.secrets.yaml
+helm upgrade --install hello-web charts/web … -f - -f secrets://stacks/hello/prod.secrets.yaml -f secrets://stacks/hello/prod.web.secrets.yaml
 
-$ sops edit stacks/hello/prod.web.secrets.yaml            # change a secret (needs the key)
+$ muster values --app web --env prod --stack hello --explain | grep -A1 'not shown'
+# not shown: stacks/hello/prod.secrets.yaml (encrypted; helm-secrets decrypts it at deploy time)
+#   global.sessionSecret
+# not shown: stacks/hello/prod.web.secrets.yaml (encrypted; helm-secrets decrypts it at deploy time)
+#   apiKey
+
+$ sops edit stacks/hello/prod.secrets.yaml                # change a secret (needs the key)
+$ muster validate --decrypt                               # every secrets file decrypts (needs the key)
 ```
 
-The chart turns `apiKey` into a Kubernetes Secret; the value never appears in Muster's output. To render with secrets yourself: `muster values --app web … | helm template … -f - -f secrets://stacks/hello/prod.web.secrets.yaml`, which then holds them in plain text.
+The chart turns `apiKey` and `global.sessionSecret` into a Kubernetes Secret; the values never appear in Muster's output, only the keys, which SOPS leaves readable. To render with secrets yourself: `muster values --app web … | helm template … -f - -f secrets://stacks/hello/prod.secrets.yaml -f secrets://stacks/hello/prod.web.secrets.yaml`, which then holds them in plain text.
 
 **Setting it up:** install `sops` and the helm-secrets plugin. With Helm 4 that is two signed plugins, `secrets` and `secrets-getter` (`helm plugin install https://github.com/jkroepke/helm-secrets/releases/download/v4.7.9/secrets-getter-4.7.9.tgz`, and the same for `secrets`), verified against the author's key ([the Dockerfile](Dockerfile) shows how). Point `SOPS_AGE_KEY_FILE` at the age key. The example commits a demo key so it deploys out of the box; a real repository commits only `.sops.yaml` with its public recipient, and keeps the private key in CI (a File variable) and with the people allowed to change secrets.
 

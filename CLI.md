@@ -1,8 +1,8 @@
 # Command reference
 
-Every command and flag of `muster` and `muster ci`, as `--help` prints them. It is generated from the binaries' own help, so it always matches the binaries of the same release.
+Every command and flag of `muster`, as `--help` prints them. It is generated from the binary's own help, so it always matches the binary of the same release.
 
-How the commands fit together is in [README.md](README.md) (Muster) and [CI.md](CI.md) (pipelines); the day-to-day tasks are in [GUIDE.md](GUIDE.md).
+How the commands fit together is in [README.md](README.md), running them in a pipeline in [CI.md](CI.md); the day-to-day tasks are in [GUIDE.md](GUIDE.md).
 
 ## muster
 
@@ -22,29 +22,27 @@ Every command that selects releases takes the same form, in any order:
 Without --app, every member of the stack. In an ephemeral environment, which has
 an instance per branch, --namespace <namespace> names the instance: the
 namespace it runs in, which you assemble, such as shop-<branch>. Short forms:
--e, -s, -a, -n, and -t for --tag.
+-e, -s, -a and -n.
 
 Exit codes: 2 when the command line is wrong (an unknown command or flag, a
 missing, conflicting or malformed one, or a name the repository doesn't have);
 1 when the repository has a problem or refuses the change, or helm or kubectl
-failed; 3 when versions promote --exit-unchanged has nothing new to promote,
-or muster ci has no job to generate.
+failed; 3 when versions promote --exit-unchanged has nothing new to promote.
 
 Usage:
   muster [command]
 
 Available Commands:
-  ci          Generate the pipelines a CI system runs Muster in (muster-ci): muster ci gitlab
   compare     What a stack has differently in two environments
-  deploy      Deploy the releases with helm, in order
+  deploy      Deploy the releases with helm, each after the members it requires
   list        The environments, stacks or apps, and whether each is disabled
   releases    The releases, in deploy order, with their parameters
-  restart     Restart the releases' workloads with kubectl, in order
-  rollback    Roll the releases back with helm, in reverse order
-  uninstall   Remove the releases with helm, in reverse order
+  restart     Restart the releases' workloads with kubectl, each after the members it requires
+  rollback    Roll the releases back with helm, each before the members it requires
+  uninstall   Remove the releases with helm, each before the members it requires
   validate    Check every file, and every stack in every environment that hosts it
   values      The values one release gets, as Helm reads them
-  version     The release, and the JSON contract muster-ci reads
+  version     The release of this muster
   versions    Each release's images, the version each gets, and where it comes from
 
 Flags:
@@ -91,9 +89,14 @@ Global Flags:
 ### `muster deploy`
 
 ```text
-Prints the helm calls, one per release, and runs them only with --yes:
-one after the other, from the repository root, stopping at the first that
-fails. A deploy passes each release's values to helm on stdin.
+Prints the helm calls, one per release, and runs them only with --yes,
+from the repository root. Each release starts as soon as the members it
+requires (requires, in app.yaml) have deployed, so releases that need nothing
+of each other deploy at once; a printed call that waits says after what
+(# after …). One stack runs after another. After a call fails, nothing more
+starts: what is running finishes, and muster says what never started. A
+deploy passes each release's values to helm on stdin, and each line helm
+prints starts with its release.
 
 External members, and every release in a gitops environment, get no call,
 only a "# skip" line with the reason.
@@ -110,7 +113,7 @@ Flags:
       --all-stacks            every stack the environment hosts
   -a, --app string            the app; without one, every member
   -e, --env string            the environment
-      --json                  the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+      --json                  the calls as a JSON array, each with its argv (or why it gets none), the releases it waits for (needs) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string      in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
       --set stringArray       in an instance of an ephemeral environment: [<app>:]<path>=<value> over its values, as Helm's --set, for this run only; a path in global goes to every release, global.muster.settings.<name> is a setting (repeatable)
   -s, --stack stringArray     a stack the environment hosts (repeatable)
@@ -172,7 +175,7 @@ Available Commands:
   apps         The apps, and whether each is disabled
   environments The environments, and whether each is disabled
   stacks       The stacks, and whether each is disabled
-  tiers        The tiers, in deploy order: a pipeline stage each
+  tiers        The tiers, in deploy order
 
 Global Flags:
       --repo string   repository, or any folder inside it (default ".")
@@ -248,7 +251,7 @@ Global Flags:
 
 ```text
 The tiers muster.yaml lists, in its order, which is deploy order: a
-generated pipeline has a stage per tier. --json gives each one's name,
+pipeline deploys one tier after another. --json gives each one's name,
 production and ephemeral.
 
 Usage:
@@ -294,7 +297,8 @@ Global Flags:
 ```text
 Prints a kubectl rollout restart per release, for its deployments,
 statefulsets and daemonsets with the label app.kubernetes.io/instance=<release>,
-and runs them only with --yes, stopping at the first that fails. In an
+and runs them only with --yes, in the order deploy runs, stopping at the first
+that fails. In an
 environment with helm.wait, each restart is followed by a kubectl rollout
 status that waits up to helm.timeout.
 
@@ -307,13 +311,13 @@ Usage:
 
 Examples:
   muster restart --app web --env qa --stack hello --yes # one app
-  muster restart --env qa --stack hello --yes           # every member, in order
+  muster restart --env qa --stack hello --yes           # every member
 
 Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
   -e, --env string          the environment
-      --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+      --json                the calls as a JSON array, each with its argv (or why it gets none), the releases it waits for (needs) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --yes                 run the calls instead of printing them
@@ -325,8 +329,8 @@ Global Flags:
 ### `muster rollback`
 
 ```text
-Prints a helm rollback per release, in reverse member order, and runs them
-only with --yes, stopping at the first that fails. Without --to, each release
+Prints a helm rollback per release, and runs them only with --yes, in the
+order uninstall runs, stopping at the first that fails. Without --to, each release
 goes back to its previous revision; --to <revision> names one, for a single
 release ('helm history <release>' lists them).
 
@@ -334,7 +338,7 @@ A rollback changes the cluster only: the repository still records what was
 rolled back, so the next deploy brings it back. It's for a person in a hurry.
 The rollback that lasts is in the repository: 'muster versions set
 <app>=<version> --env <env> --stack <stack> --confirm <env> --write', committed
-and deployed. A generated pipeline's rollback job does exactly that.
+and deployed.
 
 External members, and every release in a gitops environment, get no call,
 only a "# skip" line with the reason.
@@ -345,13 +349,13 @@ Usage:
 Examples:
   muster rollback --app web --env prod --stack hello --yes        # web, to its previous revision
   muster rollback --app web --env prod --stack hello --to 3 --yes # web, to revision 3
-  muster rollback --env qa --stack hello --yes                    # every member, last first
+  muster rollback --env qa --stack hello --yes                    # every member, dependents first
 
 Flags:
       --all-stacks          every stack the environment hosts
   -a, --app string          the app; without one, every member
   -e, --env string          the environment
-      --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+      --json                the calls as a JSON array, each with its argv (or why it gets none), the releases it waits for (needs) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --to string           the revision to go back to, for a single release (default: the previous one)
@@ -364,8 +368,10 @@ Global Flags:
 ### `muster uninstall`
 
 ```text
-Prints the helm calls, one per release, in reverse member order, and runs
-them only with --yes, stopping at the first that fails. An uninstall from a
+Prints the helm calls, one per release, and runs them only with --yes:
+the other way round from deploy, each release once the members that require
+it are gone, those that need nothing of each other at once, stopping at the
+first that fails. An uninstall from a
 production environment also needs --confirm <env>.
 
 External members, and every release in a gitops environment, get no call,
@@ -389,7 +395,7 @@ Flags:
   -a, --app string          the app; without one, every member
       --confirm string      the production environment being changed (required to uninstall from one)
   -e, --env string          the environment
-      --json                the calls as a JSON array, each with its argv (or why it gets none) and, for a deploy, the values helm reads on stdin; runs nothing
+      --json                the calls as a JSON array, each with its argv (or why it gets none), the releases it waits for (needs) and, for a deploy, the values helm reads on stdin; runs nothing
   -n, --namespace string    in an ephemeral environment, with one --stack: the namespace of the instance, such as shop-<branch>, which its teardown deletes
   -s, --stack stringArray   a stack the environment hosts (repeatable)
       --yes                 run the calls instead of printing them
@@ -401,10 +407,22 @@ Global Flags:
 ### `muster validate`
 
 ```text
-Check every file, and every stack in every environment that hosts it
+Check every file, and every stack in every environment that hosts it.
+
+Secrets files are checked without decrypting them: each is a map of Helm
+values with SOPS metadata. --decrypt also decrypts every one with helm-secrets
+(helm secrets decrypt), which needs the keys, as a deploy does: for a pipeline
+that has them.
 
 Usage:
   muster validate [flags]
+
+Examples:
+  muster validate
+  muster validate --decrypt   # and every secrets file decrypts
+
+Flags:
+      --decrypt   also decrypt every secrets file with helm-secrets (needs the keys)
 
 Global Flags:
       --repo string   repository, or any folder inside it (default ".")
@@ -445,13 +463,13 @@ Global Flags:
 ### `muster version`
 
 ```text
-The release, and the JSON contract muster-ci reads
+The release of this muster
 
 Usage:
   muster version [flags]
 
 Flags:
-      --json   version and contract as JSON
+      --json   the release as JSON
 
 Global Flags:
       --repo string   repository, or any folder inside it (default ".")
@@ -549,194 +567,3 @@ Global Flags:
       --repo string   repository, or any folder inside it (default ".")
 ```
 <!-- /generated: muster -->
-
-## muster ci
-
-<!-- generated: muster ci -->
-### `muster ci`
-
-```text
-muster ci: generate the pipelines a CI system runs Muster in.
-
-Each job runs a muster command; Muster makes every helm and kubectl call, and
-applies every rule. muster ci reads the repository only through the muster
-CLI, so it never acts on a cluster, or on a repository, itself.
-
-Exit codes: 2 when the command line is wrong, or names what the repository
-doesn't have; 3 when it is valid but selects nothing that applies, such as a
-promote where no environment has a from: no pipeline, and the reason on
-stderr; 1 when the repository has a problem, or Muster refuses.
-
-Usage:
-  muster ci [flags]
-  muster ci [command]
-
-Available Commands:
-  gitlab      A GitLab child pipeline for a matrix: a stage per tier, a job per stack or app
-  help        Help about any command
-  version     The release of muster-ci, and of the muster it runs
-
-Flags:
-      --repo string   repository, or any folder inside it (default ".")
-
-Use "muster ci [command] --help" for more information about a command.
-```
-
-### `muster ci gitlab`
-
-```text
-Prints a GitLab child pipeline that runs a muster command for each stack of a
-matrix: a stage per tier (tiers in muster.yaml, in their order), and in it a
-job per stack each of the tier's environments hosts (the default), or per app
-in each of those stacks (--by app). Every job is one stack's, so the pipeline
-follows where apps are defined: an app in several stacks has a job in each,
-and moves on in each by itself. --stack and --app narrow the jobs, alone or
-together; an app named (--app) implies --by app. An app gets a job only where
-it runs a chart or a mock.
-
-Each job runs a muster command, and Muster makes every helm and kubectl call:
-muster ci reads the repository only through it (muster list, releases,
-versions and the operations' --json), so a name it doesn't have, or a
-version it would refuse, fails generating, not a job.
-
-Without --yes, the jobs only print their helm and kubectl calls, as every
-muster command does: a pipeline that shows what it would do, e.g. in a merge
-request. Such jobs have no environment, so GitLab records no deployment, and
-commit nothing, so --commit needs --yes. With --yes, each job's command
-carries --yes, so it runs the calls, and the job a timeout: its calls' helm
-timeouts added up, plus 10 minutes for the rest. A pipeline only changes
-anything when --yes is written out.
-
-A selection that is valid but has no job, such as a promote where no
-environment it covers has a from, writes no pipeline and exits 3, with the
-reason on stderr: a parent pipeline skips its child on 3, and fails on 1 or 2.
-
---json gives the same pipeline as JSON, from the same flags and the same
-checks: its stages, and each job with its environment, stack and app (""
-for a job per stack, and for a stop job, which covers several), whether it is
-manual, the jobs it needs and its script. A pipeline's own checks read it, not
-the YAML's job names, which are for people. It exits as the YAML does: 2, 3
-or 1, with no JSON.
-
---to <env> stops the pipeline at an environment: only it and the ones it
-promotes from (from, in muster.yaml), back to the start of its chain.
-
-What is disabled gets no job, as with muster list --names. Every job is manual
-unless --auto, which starts the jobs of environments that aren't manual
-(manual in muster.yaml: the environment's, by default its tier's, by default
-the tier's production). An uninstall or a rollback in a production
-environment carries --confirm, so starting the job confirms it.
-Each job that runs its calls has the environment as its GitLab environment
-and resource_group; when the tier's name is one of GitLab's deployment tiers
-(production, staging, testing, development, other), it is the environment's
-deployment_tier too.
-
-A deploy job needs the job for the same stack (or app) in the environment it
-promotes from (from, in muster.yaml), or the nearest one before that the pipeline
-has, so it starts only once that one has succeeded. That environment's tier
-can't come after this one's: GitLab can't wait for a later stage (P006). A manual job that another
-needs has allow_failure: false, so the one after it waits for it to run.
-
-Ephemeral environments (ephemeral: true on their tier) take an instance per
-branch, and only a pipeline with --namespace <namespace> covers them; every
-other pipeline leaves them out. An ephemeral environment has no namespace of
-its own: the instance is the one in the namespace --namespace names, which the
-caller assembles, e.g. "shop-$CI_COMMIT_REF_SLUG". It is one stack's, so
---stack is required, and the stack must be in one ephemeral environment, or
---env names one. The deploy job runs muster deploy with --namespace, in GitLab
-environment <env>/<namespace>, and a deploy pipeline adds a stop job, which
-GitLab runs when the branch is deleted (on_stop), or after --auto-stop-in
-(default 1 week): it tears the instance down with the calls muster uninstall
---json gives, written into the job, so it needs no checkout of the deleted
-branch (GIT_STRATEGY: none), and deletes the namespace. An instance runs its
-environment's versions file, and --version (repeatable) overrides one, such
-as the branch's build: each job passes it to muster deploy. Generating fails
-when a version is in neither. --set [<app>:]<path>=<value> (repeatable)
-overrides a value in the deploy, as Helm's --set does, such as a URL the
-pipeline made: a path in global for every release, global.muster.settings.<name> for a
-setting, else <app>: names the release.
-
-Versions, with --commit <script>: a job that changes a versions file runs
-'<script> pull' first, to start from the latest default branch, and
-'<script> push <message>' once its deploy has succeeded, to commit the file and
-push it. Muster never runs git: the script is the pipeline's. So a versions
-file only ever records what deployed, and the next environment promotes only
-what passed in the one before.
-
-  --tag/--chart  ship a new version of the named app: set it where the chain
-                 starts, then promote it from environment to environment. The
-                 app gets a job where it takes versions. Without --commit,
-                 only where the chain starts, and nothing is committed: for
-                 testing a build.
-  --action promote
-                 promote each environment's versions from the one before,
-                 then deploy: a job per stack (or app, or cell) in every
-                 environment with a from. Needs --commit.
-  --action rollback
-                 take the named app back to an older version (--tag or
-                 --chart) in one environment (--to), then deploy: muster
-                 versions set --confirm <env> in each stack there that runs
-                 the app's own chart. Needs --commit. A promote into the
-                 environment later copies what the one before runs, so roll
-                 that one back too, or ship a fix through the chain.
-
-A rollback here is the one that lasts: the repository records it. muster
-rollback, helm's previous revision in the cluster only, is for a person at a
-terminal, and has no pipeline job.
-
-Usage:
-  muster ci gitlab [-s <stack>] [-a <app>] [--by stack|app] [--action <action>] [-t <tag>] [--chart <version>] [--commit <script>] [--to <env>] [-n <namespace>] [--yes] [flags]
-
-Examples:
-  muster ci gitlab                                     # every deploy, printed only (a merge request)
-  muster ci gitlab --yes --auto                        # main: every stack everywhere
-  muster ci gitlab --yes --stack hello --auto          # one stack, along the chain
-  muster ci gitlab --yes --app web --tag 1.2.0         # web, at a test build, in dev
-  muster ci gitlab --yes --app web --tag 1.2.0 --auto --commit ci/versions.sh          # ship web through the chain
-  muster ci gitlab --yes --app web --tag 1.2.0 --auto --commit ci/versions.sh --to qa  # ship web to dev, then qa
-  muster ci gitlab --yes --action promote --commit ci/versions.sh                      # promote every stack
-  muster ci gitlab --yes --action promote --env prod --auto --approve prod --commit ci/versions.sh  # a release train's run: prod from qa, by itself
-  muster ci gitlab --yes --action rollback --app web --tag 1.0.0 --to prod --commit ci/versions.sh  # web back to 1.0.0 in prod
-  muster ci gitlab --yes --stack hello --app web --tag 1.2.0 --commit ci/versions.sh  # ship web in hello only
-  muster ci gitlab --yes --action restart --production=false  # restart every stack, off main
-  muster ci gitlab --yes --action promote --commit ci/versions.sh --json | jq -r '.jobs[].environment'  # where a promote has jobs
-  muster ci gitlab --yes --stack shop --namespace "shop-$CI_COMMIT_REF_SLUG" --version api="$CI_COMMIT_SHORT_SHA" --auto  # the branch's instance of shop, with its api
-
-Flags:
-      --action string         the command each job runs: deploy, uninstall, restart, promote or rollback (versions, then deploy) (default "deploy")
-  -a, --app stringArray       only this app: a job per environment that deploys it
-      --approve string        with --auto: this manual environment's jobs start themselves too; naming it approves them, as a schedule does
-      --auto                  start the jobs of environments that aren't manual without waiting (manual in muster.yaml, by default the tier's production)
-      --auto-stop-in string   with --namespace: when GitLab stops the instance's environments if nothing deploys to them (default "1 week")
-      --by string             a job per stack an environment hosts (stack, the default), or per app in each of those stacks (app; --app implies it)
-      --chart string          with --app: the version of its chart in a registry to ship, or roll back to
-      --commit string         the pipeline's script that pulls the default branch before a versions change and commits and pushes it after the deploy
-  -e, --env string            only this environment, such as the one a release train promotes into
-      --image string          the jobs' image, e.g. $CI_JOB_IMAGE
-      --json                  the pipeline as JSON, not YAML: its stages, and each job's name, environment, stack, app, needs and script; for a pipeline's own checks
-  -n, --namespace string      with --stack: only the ephemeral environments, for the instance in this namespace, such as shop-<branch>, which its stop job deletes
-      --production            only production environments; --production=false for only the others
-      --set stringArray       with --namespace: [<app>:]<path>=<value> over the values, as Helm's --set, for its deploys (repeatable)
-      --skip stringArray      an environment the pipeline never reaches (repeatable)
-  -s, --stack stringArray     only this stack: a job per environment that hosts it
-  -t, --tag string            with --app: the tag[@digest] to ship, or roll back to (the app's image named app when it has several)
-      --to string             only this environment and the ones before it on its chain (from, in muster.yaml)
-      --version stringArray   with --namespace: <app>[.<image>]=<tag>[@<digest>] over the environment's versions file, for its deploys (repeatable)
-      --yes                   jobs run their helm and kubectl calls; without it, they only print them
-
-Global Flags:
-      --repo string   repository, or any folder inside it (default ".")
-```
-
-### `muster ci version`
-
-```text
-The release of muster-ci, and of the muster it runs
-
-Usage:
-  muster ci version [flags]
-
-Global Flags:
-      --repo string   repository, or any folder inside it (default ".")
-```
-<!-- /generated: muster ci -->
